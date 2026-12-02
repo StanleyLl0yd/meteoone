@@ -336,6 +336,23 @@ jobs:
           fi
           "${args[@]}"
 
+      - name: Create distribution checksum manifest
+        run: |
+          set -euo pipefail
+          cd release
+          sha256sum meteoone-*.apk meteoone-*.aab > SHA256SUMS.txt
+
+      - name: Upload signed public distribution files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: meteoone-${{ needs.validate.outputs.version_name }}-signed-distribution
+          path: |
+            ${{ steps.package.outputs.apk_path }}
+            ${{ steps.package.outputs.aab_path }}
+            release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Remove signing material
         if: always()
         run: rm -f "$RUNNER_TEMP/meteoone-release.jks"
