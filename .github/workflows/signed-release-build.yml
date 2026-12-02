@@ -336,6 +336,10 @@ jobs:
           fi
           "${args[@]}"
 
+      - name: Remove signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/meteoone-release.jks"
+
       - name: Create distribution checksum manifest
         run: |
           set -euo pipefail
@@ -352,7 +356,3 @@ jobs:
             release/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7
-
-      - name: Remove signing material
-        if: always()
-        run: rm -f "$RUNNER_TEMP/meteoone-release.jks"
