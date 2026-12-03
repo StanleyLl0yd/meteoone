@@ -17,6 +17,8 @@ The canonical workflow is `.github/workflows/signed-release-build.yml` (`Signed 
 
 There is intentionally no separate APK release chain: APK and AAB must always come from the same release run.
 
+For Exchange delivery, the repository owner may comment `/export-release v<version>` on an issue. The independent `Export Published Android Release` workflow validates the numeric tag, published release target SHA, canonical-main ancestry, exact APK/AAB asset set and SHA-256 digests, then uploads only these two unchanged binaries and their checksum manifest as a short-lived Actions artifact. It uses `contents: read`, no checkout and no signing secrets. Export never builds, signs, modifies or republishes a release.
+
 ## Repository secrets
 
 The signing workflow uses these Actions repository secrets:
