@@ -1,0 +1,16 @@
+name: One-time public source probe 20261203
+on:
+  push:
+    branches: [ops/source-probe-20261203]
+permissions: {}
+jobs:
+  public-source-structure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -m research.grib_capabilities.one_time_source_probe_20261203
