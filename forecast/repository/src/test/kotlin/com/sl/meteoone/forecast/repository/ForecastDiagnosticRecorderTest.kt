@@ -3,6 +3,9 @@ package com.sl.meteoone.forecast.repository
 import com.sl.meteoone.core.model.ForecastProvider
 import com.sl.meteoone.core.model.ModelFamily
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticFallbackReason
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailure
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailureReason
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticStage
 import com.sl.meteoone.forecast.domain.ForecastWeightParameter
 import java.time.Instant
 import kotlin.test.Test
@@ -80,6 +83,32 @@ class ForecastDiagnosticRecorderTest {
         assertFalse(text.contains("59.900001"))
         assertFalse(text.contains("RSM00026063"))
         assertFalse(text.contains("https://"))
+    }
+
+    @Test
+    fun failureCategoriesAreOptInBoundedAndPreserveMostSpecificStage() {
+        val recorder = RefreshDiagnosticRecorder()
+        val failure = ForecastDiagnosticFailure(ForecastDiagnosticStage.ECMWF_INDEX_DOWNLOAD, ForecastDiagnosticFailureReason.HTTP_STATUS, 404)
+        val observation = ForecastDiagnosticFailure(ForecastDiagnosticStage.GHCNH_YEAR_PARSE, ForecastDiagnosticFailureReason.INVALID_DATA)
+        recorder.m4ObservationIssue(observation)
+        recorder.sourceFailure(ForecastProvider.ECMWF_OPEN_DATA, ModelFamily.ECMWF_IFS, failure)
+        recorder.start()
+        recorder.sourceFailure(ForecastProvider.ECMWF_OPEN_DATA, ModelFamily.ECMWF_IFS, failure)
+        recorder.sourceFailure(ForecastProvider.ECMWF_OPEN_DATA, ModelFamily.ECMWF_IFS,
+            ForecastDiagnosticFailure(ForecastDiagnosticStage.SOURCE_EXECUTION, ForecastDiagnosticFailureReason.UNEXPECTED))
+        recorder.sourceResult(ForecastProvider.ECMWF_OPEN_DATA, ModelFamily.ECMWF_IFS, false)
+        repeat(10_001) { recorder.m4ObservationIssue(observation) }
+        val report = recorder.finish(ForecastRefreshResult.UpdatedWithDegradation, now)
+        assertEquals(failure, report.sources.single().failure)
+        assertEquals(mapOf(observation to 10_000), report.observationIssues)
+        val text = report.sanitizedText("0.4.2", "arm64-v8a")
+        assertTrue(text.contains("stage=ECMWF_INDEX_DOWNLOAD reason=HTTP_STATUS httpStatus=404"))
+        assertTrue(text.contains("M4 GHCNh issue: stage=GHCNH_YEAR_PARSE reason=INVALID_DATA count=10000"))
+        assertFalse(text.contains("SOURCE_EXECUTION"))
+        recorder.start()
+        val next = recorder.finish(ForecastRefreshResult.Unavailable, now)
+        assertTrue(next.sources.isEmpty())
+        assertTrue(next.observationIssues.isEmpty())
     }
 
     @Test

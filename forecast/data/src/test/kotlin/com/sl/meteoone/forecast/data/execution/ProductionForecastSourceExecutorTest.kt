@@ -17,10 +17,15 @@ import com.sl.meteoone.forecast.data.grib.GribValueUnit
 import com.sl.meteoone.forecast.data.grib.OfficialGribDecodeContext
 import com.sl.meteoone.forecast.data.openmeteo.OpenMeteoModel
 import com.sl.meteoone.forecast.data.transport.ForecastHttpAdapter
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailure
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailureReason
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticProbe
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticStage
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
@@ -162,6 +167,37 @@ class ProductionForecastSourceExecutorTest {
         val context = assertIs<OfficialGribDecodeContext.Dwd>(decoder.requests.single().context)
         assertEquals(modelRun, context.geometryPlan.modelRun)
         assertEquals(modelRun.plusSeconds(13 * 3600L), context.validTime)
+    }
+
+    @Test
+    fun classifiesOfficialDownloadAndPostDecodeMappingFailuresWithoutRawPayload() {
+        val recorded = mutableListOf<ForecastDiagnosticFailure>()
+        val diagnostics = object : ForecastDiagnosticProbe {
+            override fun sourceFailure(provider: ForecastProvider, family: ModelFamily, failure: ForecastDiagnosticFailure) {
+                recorded += failure
+            }
+        }
+        val executor = ProductionForecastSourceExecutor(
+            httpAdapter = ForecastHttpAdapter(RecordingTransport { request ->
+                if (request.uri.host == "data.ecmwf.int") success(byteArrayOf(1), statusCode = 404)
+                else success(byteArrayOf(1))
+            }),
+            gribDecoder = object : GribFieldDecoder {
+                override fun decode(request: GribDecodeRequest): List<DecodedGribField> = listOf(
+                    DecodedGribField(GribForecastParameter.TEMPERATURE_2M, 400.0, GribValueUnit.KELVIN, request.context.validTime),
+                )
+            },
+            dwdDecompress = { throw IllegalArgumentException("untrusted payload") },
+            diagnostics = diagnostics,
+        )
+        assertFailsWith<IllegalArgumentException> { executor.noaa(modelRun, 13, coordinate, location, generatedAt) }
+        assertFailsWith<IllegalStateException> { executor.ecmwf(modelRun, 15, coordinate, location, generatedAt) }
+        assertFailsWith<IllegalArgumentException> { executor.dwd(modelRun, 13, coordinate, location, generatedAt) }
+        assertEquals(listOf(
+            ForecastDiagnosticFailure(ForecastDiagnosticStage.FORECAST_MAPPING, ForecastDiagnosticFailureReason.INVALID_DATA),
+            ForecastDiagnosticFailure(ForecastDiagnosticStage.ECMWF_INDEX_DOWNLOAD, ForecastDiagnosticFailureReason.HTTP_STATUS, 404),
+            ForecastDiagnosticFailure(ForecastDiagnosticStage.DWD_DECOMPRESSION, ForecastDiagnosticFailureReason.INVALID_DATA),
+        ), recorded)
     }
 
     private fun executor(

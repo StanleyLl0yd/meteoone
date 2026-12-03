@@ -3,6 +3,7 @@ package com.sl.meteoone.forecast.repository
 import com.sl.meteoone.core.model.ForecastProvider
 import com.sl.meteoone.core.model.ModelFamily
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticFallbackReason
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailure
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticProbe
 import com.sl.meteoone.forecast.domain.ForecastWeightParameter
 import java.time.Instant
@@ -14,6 +15,7 @@ data class ForecastDiagnosticSource(
     val family: ModelFamily,
     val succeeded: Boolean,
     val nativeDecodeSuccesses: Int,
+    val failure: ForecastDiagnosticFailure? = null,
 ) {
     val officialGribSelected: Boolean
         get() = succeeded && nativeDecodeSuccesses > 0 &&
@@ -41,6 +43,7 @@ data class ForecastDiagnosticReport(
     val samples: Map<ForecastWeightParameter, Int>,
     val weights: List<ForecastDiagnosticWeight>,
     val m4Failed: Boolean,
+    val observationIssues: Map<ForecastDiagnosticFailure, Int> = emptyMap(),
 ) {
     /** Strict field allowlist: no coordinates, station IDs, paths, URLs or network exceptions. */
     fun sanitizedText(version: String, abi: String): String = buildString {
@@ -63,12 +66,16 @@ data class ForecastDiagnosticReport(
             appendLine(
                 "Source: ${it.provider.name}/${it.family.name} " +
                     "success=${it.succeeded} officialGrib=${it.officialGribSelected} " +
-                    "nativeDecodeSuccesses=${it.nativeDecodeSuccesses}",
+                    "nativeDecodeSuccesses=${it.nativeDecodeSuccesses}" +
+                    (it.failure?.let { failure -> " ${failure.sanitizedFields()}" } ?: ""),
             )
         }
         appendLine("M4 exact run attempted: $exactRunAcquisitionAttempted")
         appendLine("M4 stored runs: $storedRuns")
         appendLine("M4 GHCNh observations: $ghcnhObservations")
+        observationIssues.forEach { (issue, count) ->
+            appendLine("M4 GHCNh issue: ${issue.sanitizedFields()} count=$count")
+        }
         ForecastWeightParameter.entries.forEach { parameter ->
             appendLine("M4 ${parameter.name} samples: ${samples[parameter] ?: 0}")
         }
@@ -83,6 +90,9 @@ data class ForecastDiagnosticReport(
     }
 }
 
+private fun ForecastDiagnosticFailure.sanitizedFields(): String =
+    "stage=${stage.name} reason=${reason.name}" + (httpStatus?.let { " httpStatus=$it" } ?: "")
+
 /** All state exists only during the user's one explicit diagnostic refresh. */
 internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     private var active = false
@@ -90,6 +100,8 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
         @Synchronized get() = active
     private val sourceResults = linkedMapOf<Pair<ForecastProvider, ModelFamily>, Boolean>()
     private val decoded = mutableMapOf<ForecastProvider, Int>()
+    private val sourceFailures = mutableMapOf<Pair<ForecastProvider, ModelFamily>, ForecastDiagnosticFailure>()
+    private val observationIssueCounts = linkedMapOf<ForecastDiagnosticFailure, Int>()
     private val weightCounts =
         linkedMapOf<Triple<ForecastWeightParameter, Boolean, ForecastDiagnosticFallbackReason?>, Int>()
     private var attemptedRuns = false
@@ -123,6 +135,7 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
                     family = identity.second,
                     succeeded = success,
                     nativeDecodeSuccesses = decoded[identity.first] ?: 0,
+                    failure = if (success) null else sourceFailures[identity],
                 )
             },
             exactRunAcquisitionAttempted = attemptedRuns,
@@ -138,6 +151,7 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
                 )
             },
             m4Failed = preparationFailed,
+            observationIssues = observationIssueCounts.toMap(),
         )
         clear()
         return result
@@ -146,6 +160,17 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     @Synchronized
     override fun sourceResult(provider: ForecastProvider, family: ModelFamily, succeeded: Boolean) {
         if (active && sourceResults.size < 8) sourceResults[provider to family] = succeeded
+    }
+
+    @Synchronized
+    override fun sourceFailure(provider: ForecastProvider, family: ModelFamily, failure: ForecastDiagnosticFailure) {
+        if (active && sourceFailures.size < 8) sourceFailures.putIfAbsent(provider to family, failure)
+    }
+
+    @Synchronized
+    override fun m4ObservationIssue(failure: ForecastDiagnosticFailure) {
+        if (!active || (failure !in observationIssueCounts && observationIssueCounts.size >= 32)) return
+        observationIssueCounts[failure] = increment(observationIssueCounts[failure] ?: 0)
     }
 
     @Synchronized
@@ -191,6 +216,8 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     private fun clear() {
         sourceResults.clear()
         decoded.clear()
+        sourceFailures.clear()
+        observationIssueCounts.clear()
         weightCounts.clear()
         attemptedRuns = false
         runCount = 0

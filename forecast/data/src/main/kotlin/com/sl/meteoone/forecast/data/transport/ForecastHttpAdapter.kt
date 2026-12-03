@@ -95,14 +95,14 @@ private fun validateOrdinaryResponse(response: BoundedHttpsResponse): BoundedHtt
     if (response.statusCode == 200) {
         BoundedHttpsResult.Success(response)
     } else {
-        invalidResponse()
+        invalidResponse(response.statusCode)
     }
 
 private fun validateEcmwfRangeResponse(
     response: BoundedHttpsResponse,
     plan: EcmwfFieldRangePlan,
 ): BoundedHttpsResult {
-    if (response.statusCode != 206) return invalidResponse()
+    if (response.statusCode != 206) return invalidResponse(response.statusCode)
     if (response.body.size.toLong() != plan.range.length) return invalidResponse()
 
     val contentRanges = response.headerValues("Content-Range")
@@ -122,5 +122,8 @@ private fun validateEcmwfRangeResponse(
     return BoundedHttpsResult.Success(response)
 }
 
-private fun invalidResponse(): BoundedHttpsResult.Failure =
-    BoundedHttpsResult.Failure(BoundedHttpsFailureReason.INVALID_RESPONSE)
+private fun invalidResponse(statusCode: Int? = null): BoundedHttpsResult.Failure =
+    BoundedHttpsResult.Failure(
+        reason = BoundedHttpsFailureReason.INVALID_RESPONSE,
+        httpStatus = statusCode?.takeIf { it in 100..599 },
+    )

@@ -9,12 +9,18 @@ import com.sl.meteoone.core.database.VerificationSampleProducer
 import com.sl.meteoone.core.model.ForecastCoordinate
 import com.sl.meteoone.core.model.ModelFamily
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticProbe
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailure
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailureReason
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticStage
 import com.sl.meteoone.forecast.domain.ForecastWeightParameter
 import com.sl.meteoone.forecast.domain.NoOpForecastDiagnosticProbe
 import com.sl.meteoone.forecast.data.execution.ExactRunAcquisitionResult
 import com.sl.meteoone.forecast.data.execution.ExactRunForecastAcquirer
 import com.sl.meteoone.forecast.verification.VerificationWeightSampleSource
 import com.sl.meteoone.verification.data.ghcnh.GHCNH_SOURCE_ID
+import com.sl.meteoone.verification.data.ghcnh.GhcnhDiagnosticIssue
+import com.sl.meteoone.verification.data.ghcnh.GhcnhDiagnosticStage
+import com.sl.meteoone.verification.data.ghcnh.GhcnhDiagnosticReason
 import com.sl.meteoone.verification.data.ghcnh.GhcnhObservationSource
 import com.sl.meteoone.verification.data.ghcnh.GhcnhObservationsResult
 import com.sl.meteoone.verification.data.ghcnh.GhcnhStationCandidateRanker
@@ -289,8 +295,11 @@ internal fun productionM4VerificationEvidenceCoordinator(
     diagnostics: ForecastDiagnosticProbe = NoOpForecastDiagnosticProbe,
 ): M4VerificationEvidenceCoordinator {
     val exactRuns = ExactRunForecastAcquirer.default()
-    val stationCandidates = GhcnhStationCandidateSource.default()
-    val observations = GhcnhObservationSource.default()
+    val onObservationIssue: (GhcnhDiagnosticIssue) -> Unit = { issue ->
+        diagnostics.m4ObservationIssue(issue.toForecastDiagnostic())
+    }
+    val stationCandidates = GhcnhStationCandidateSource.default(onObservationIssue)
+    val observations = GhcnhObservationSource.default(onObservationIssue)
     return M4VerificationEvidenceCoordinator(
         historyStore = historyStore,
         observationStore = observationStore,
@@ -319,6 +328,28 @@ internal fun productionM4VerificationEvidenceCoordinator(
         },
     )
 }
+
+private fun GhcnhDiagnosticIssue.toForecastDiagnostic(): ForecastDiagnosticFailure = ForecastDiagnosticFailure(
+    stage = when (stage) {
+        GhcnhDiagnosticStage.CATALOG_DOWNLOAD -> ForecastDiagnosticStage.GHCNH_CATALOG_DOWNLOAD
+        GhcnhDiagnosticStage.CATALOG_PARSE -> ForecastDiagnosticStage.GHCNH_CATALOG_PARSE
+        GhcnhDiagnosticStage.STATION_SELECTION -> ForecastDiagnosticStage.GHCNH_STATION_SELECTION
+        GhcnhDiagnosticStage.YEAR_DOWNLOAD -> ForecastDiagnosticStage.GHCNH_YEAR_DOWNLOAD
+        GhcnhDiagnosticStage.YEAR_PARSE -> ForecastDiagnosticStage.GHCNH_YEAR_PARSE
+        GhcnhDiagnosticStage.NORMALIZATION -> ForecastDiagnosticStage.GHCNH_NORMALIZATION
+    },
+    reason = when (reason) {
+        GhcnhDiagnosticReason.IO -> ForecastDiagnosticFailureReason.IO
+        GhcnhDiagnosticReason.RESPONSE_TOO_LARGE -> ForecastDiagnosticFailureReason.RESPONSE_TOO_LARGE
+        GhcnhDiagnosticReason.INVALID_RESPONSE -> ForecastDiagnosticFailureReason.INVALID_RESPONSE
+        GhcnhDiagnosticReason.CANCELLED -> ForecastDiagnosticFailureReason.CANCELLED
+        GhcnhDiagnosticReason.HTTP_STATUS -> ForecastDiagnosticFailureReason.HTTP_STATUS
+        GhcnhDiagnosticReason.INVALID_DATA -> ForecastDiagnosticFailureReason.INVALID_DATA
+        GhcnhDiagnosticReason.NO_ELIGIBLE_STATIONS -> ForecastDiagnosticFailureReason.NO_ELIGIBLE_STATIONS
+        GhcnhDiagnosticReason.NO_USABLE_OBSERVATIONS -> ForecastDiagnosticFailureReason.NO_USABLE_OBSERVATIONS
+    },
+    httpStatus = httpStatus,
+)
 
 private fun planRunsToAcquire(
     history: List<StoredVerificationForecastRun>,

@@ -38,7 +38,9 @@ class ForecastHttpAdapterTest {
 
         for (status in listOf(201, 206, 302, 404)) {
             transport.result = success(statusCode = status, body = "unexpected")
-            assertInvalid(adapter.newOrdinaryCall(official).execute())
+            val rejected = assertIs<BoundedHttpsResult.Failure>(adapter.newOrdinaryCall(official).execute())
+            assertInvalid(rejected)
+            assertEquals(status, rejected.httpStatus)
         }
 
         val openMeteo = OpenMeteoForecastRequestPlanner.plan(
