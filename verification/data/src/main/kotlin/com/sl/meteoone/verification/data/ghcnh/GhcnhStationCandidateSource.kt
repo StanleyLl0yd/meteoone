@@ -20,6 +20,7 @@ sealed interface GhcnhStationCandidatesResult {
 class GhcnhStationCandidateSource internal constructor(
     private val transport: BoundedHttpsTransport,
     private val ranker: GhcnhStationCandidateRanker = GhcnhStationCandidateRanker(),
+    private val onIssue: (GhcnhDiagnosticIssue) -> Unit = {},
 ) {
     fun candidates(
         target: ForecastCoordinate,
@@ -31,35 +32,39 @@ class GhcnhStationCandidateSource internal constructor(
             maxResponseBytes = request.maxResponseBytes,
         )
         val response = when (val result = transport.newCall(networkRequest).execute()) {
-            is BoundedHttpsResult.Failure -> return GhcnhStationCandidatesResult.Unavailable
+            is BoundedHttpsResult.Failure -> {
+                onIssue(result.toGhcnhIssue(GhcnhDiagnosticStage.CATALOG_DOWNLOAD))
+                return GhcnhStationCandidatesResult.Unavailable
+            }
             is BoundedHttpsResult.Success -> result.response
         }
         if (response.statusCode != 200) {
+            onIssue(ghcnhHttpIssue(GhcnhDiagnosticStage.CATALOG_DOWNLOAD, response.statusCode))
             return GhcnhStationCandidatesResult.Unavailable
         }
 
         val stations = try {
             GhcnhStationListParser.parse(decodeStrictUtf8(response.body))
         } catch (_: IllegalArgumentException) {
+            onIssue(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.CATALOG_PARSE, GhcnhDiagnosticReason.INVALID_DATA))
             return GhcnhStationCandidatesResult.Unavailable
         } catch (_: java.nio.charset.CharacterCodingException) {
+            onIssue(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.CATALOG_PARSE, GhcnhDiagnosticReason.INVALID_DATA))
             return GhcnhStationCandidatesResult.Unavailable
         }
 
-        return GhcnhStationCandidatesResult.Available(
-            candidates = ranker.rank(
-                target = target,
-                targetElevationMeters = targetElevationMeters,
-                stations = stations,
-            ),
-        )
+        val ranked = ranker.rank(target, targetElevationMeters, stations)
+        if (ranked.isEmpty()) {
+            onIssue(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.STATION_SELECTION, GhcnhDiagnosticReason.NO_ELIGIBLE_STATIONS))
+        }
+        return GhcnhStationCandidatesResult.Available(ranked)
     }
 
     companion object {
         // Used by the Android repository's production verification composition.
         @Suppress("unused")
-        fun default(): GhcnhStationCandidateSource =
-            GhcnhStationCandidateSource(DefaultBoundedHttpsTransport())
+        fun default(onIssue: (GhcnhDiagnosticIssue) -> Unit = {}): GhcnhStationCandidateSource =
+            GhcnhStationCandidateSource(DefaultBoundedHttpsTransport(), onIssue = onIssue)
     }
 }
 

@@ -22,9 +22,11 @@ provider selection and storage schemas unchanged. No MeteoOne server or telemetr
 
 - Each source row is the actual attempted provider/model pair. Open-Meteo fallback
   never counts as official GRIB. A successful provider label alone never proves JNI.
-- `nativeDecodeSuccesses > 0` records successful completion of bundled ecCodes/JNI
-  plus usable field semantic binding. `officialGrib=true` additionally requires
+- `nativeDecodeSuccesses > 0` counts successful decode invocations, not individual fields.
+  Each invocation completes bundled ecCodes/JNI plus at least one usable field semantic binding. `officialGrib=true` additionally requires
   the official provider attempt to succeed.
+- Failed source rows may include bounded `stage`, `reason`, and numeric `httpStatus` fields. The first failing stage is preserved; HTTP status is reported only when known, and no response bodies, exception messages, headers or URLs are retained.
+- `M4 GHCNh issue` aggregates catalog, station-selection, year-download, year-parse and normalization issues, including recoverable candidate failures. Counts are not station identities or proof of a particular network restriction.
 - Exact-run attempted indicates an actual M4 acquisition attempt, not successful
   retrieval. Stored run count is model/run entries, not distinct timestamps.
 - GHCNh observations count the selected stored or newly archived station series

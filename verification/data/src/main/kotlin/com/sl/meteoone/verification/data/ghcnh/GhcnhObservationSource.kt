@@ -17,6 +17,7 @@ private val MAX_OBSERVATION_WINDOW: Duration = Duration.ofDays(180)
 
 class GhcnhObservationSource internal constructor(
     private val transport: BoundedHttpsTransport,
+    private val onIssue: (GhcnhDiagnosticIssue) -> Unit = {},
 ) {
     fun observations(
         candidates: List<GhcnhStationCandidate>,
@@ -40,17 +41,29 @@ class GhcnhObservationSource internal constructor(
         val years = requestedYears(startInclusive, endExclusive)
         candidates.forEach { candidate ->
             val raw = ArrayList<GhcnhRawObservation>()
+            var parsedYear = false
             years.forEach { year ->
-                fetchYear(candidate.station.stationId, year)?.let(raw::addAll)
+                fetchYear(candidate.station.stationId, year)?.let {
+                    parsedYear = true
+                    raw.addAll(it)
+                }
             }
-            val series = GhcnhObservationNormalizer.normalize(
-                candidate = candidate,
-                observations = raw,
-                startInclusive = startInclusive,
-                endExclusive = endExclusive,
-            )
+            val series = try {
+                GhcnhObservationNormalizer.normalize(
+                    candidate = candidate,
+                    observations = raw,
+                    startInclusive = startInclusive,
+                    endExclusive = endExclusive,
+                )
+            } catch (error: IllegalArgumentException) {
+                onIssue(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.NORMALIZATION, GhcnhDiagnosticReason.INVALID_DATA))
+                throw error
+            }
             if (series.hasUsableEvidence) {
                 return GhcnhObservationsResult.Available(series)
+            }
+            if (parsedYear) {
+                onIssue(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.NORMALIZATION, GhcnhDiagnosticReason.NO_USABLE_OBSERVATIONS))
             }
         }
         return GhcnhObservationsResult.Unavailable
@@ -69,10 +82,16 @@ class GhcnhObservationSource internal constructor(
                 ),
             ).execute()
         ) {
-            is BoundedHttpsResult.Failure -> return null
+            is BoundedHttpsResult.Failure -> {
+                onIssue(result.toGhcnhIssue(GhcnhDiagnosticStage.YEAR_DOWNLOAD))
+                return null
+            }
             is BoundedHttpsResult.Success -> result.response
         }
-        if (response.statusCode != 200) return null
+        if (response.statusCode != 200) {
+            onIssue(ghcnhHttpIssue(GhcnhDiagnosticStage.YEAR_DOWNLOAD, response.statusCode))
+            return null
+        }
 
         return try {
             GhcnhObservationParser.parse(
@@ -81,8 +100,10 @@ class GhcnhObservationSource internal constructor(
                 expectedYear = year,
             )
         } catch (_: IllegalArgumentException) {
+            onIssue(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.YEAR_PARSE, GhcnhDiagnosticReason.INVALID_DATA))
             null
         } catch (_: CharacterCodingException) {
+            onIssue(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.YEAR_PARSE, GhcnhDiagnosticReason.INVALID_DATA))
             null
         }
     }
@@ -90,8 +111,8 @@ class GhcnhObservationSource internal constructor(
     companion object {
         // Used by the Android repository's production verification composition.
         @Suppress("unused")
-        fun default(): GhcnhObservationSource =
-            GhcnhObservationSource(DefaultBoundedHttpsTransport())
+        fun default(onIssue: (GhcnhDiagnosticIssue) -> Unit = {}): GhcnhObservationSource =
+            GhcnhObservationSource(DefaultBoundedHttpsTransport(), onIssue = onIssue)
     }
 }
 

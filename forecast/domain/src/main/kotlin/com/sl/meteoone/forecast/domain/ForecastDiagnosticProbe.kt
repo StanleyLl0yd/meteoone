@@ -11,6 +11,8 @@ interface ForecastDiagnosticProbe {
     val collecting: Boolean get() = false
     fun sourceResult(provider: ForecastProvider, family: ModelFamily, succeeded: Boolean) {}
     fun nativeDecodeSucceeded(provider: ForecastProvider) {}
+    fun sourceFailure(provider: ForecastProvider, family: ModelFamily, failure: ForecastDiagnosticFailure) {}
+    fun m4ObservationIssue(failure: ForecastDiagnosticFailure) {}
     fun weightDecision(
         parameter: ForecastWeightParameter,
         measured: Boolean,
@@ -34,4 +36,49 @@ enum class ForecastDiagnosticFallbackReason {
     IMMATERIAL_ADVANTAGE,
     UNSTABLE_EVIDENCE,
     EVALUATION_ERROR,
+}
+
+enum class ForecastDiagnosticStage {
+    REQUEST_PLAN,
+    FORECAST_DOWNLOAD,
+    ECMWF_INDEX_DOWNLOAD,
+    ECMWF_INDEX_SELECTION,
+    ECMWF_RANGE_DOWNLOAD,
+    DWD_DECOMPRESSION,
+    DWD_GEOMETRY,
+    GRIB_DECODE,
+    FORECAST_MAPPING,
+    SOURCE_EXECUTION,
+    SOURCE_IDENTITY,
+    HORIZON_SELECTION,
+    GHCNH_CATALOG_DOWNLOAD,
+    GHCNH_CATALOG_PARSE,
+    GHCNH_STATION_SELECTION,
+    GHCNH_YEAR_DOWNLOAD,
+    GHCNH_YEAR_PARSE,
+    GHCNH_NORMALIZATION,
+}
+
+enum class ForecastDiagnosticFailureReason {
+    IO,
+    RESPONSE_TOO_LARGE,
+    INVALID_RESPONSE,
+    CANCELLED,
+    HTTP_STATUS,
+    INVALID_DATA,
+    NATIVE_LINKAGE,
+    UNEXPECTED,
+    OUTSIDE_HORIZON,
+    NO_ELIGIBLE_STATIONS,
+    NO_USABLE_OBSERVATIONS,
+}
+
+data class ForecastDiagnosticFailure(
+    val stage: ForecastDiagnosticStage,
+    val reason: ForecastDiagnosticFailureReason,
+    val httpStatus: Int? = null,
+) {
+    init {
+        require(httpStatus == null || (reason == ForecastDiagnosticFailureReason.HTTP_STATUS && httpStatus in 100..599))
+    }
 }

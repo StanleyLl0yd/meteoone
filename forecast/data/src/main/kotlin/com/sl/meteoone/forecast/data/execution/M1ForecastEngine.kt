@@ -6,7 +6,7 @@ import com.sl.meteoone.core.model.ForecastLocation
 import com.sl.meteoone.core.model.ForecastProvider
 import com.sl.meteoone.core.model.ModelFamily
 import com.sl.meteoone.core.model.SourceForecast
-import com.sl.meteoone.core.network.BoundedHttpsCall
+import com.sl.meteoone.core.network.BoundedHttpsFailureReason
 import com.sl.meteoone.core.network.BoundedHttpsResult
 import com.sl.meteoone.core.network.BoundedHttpsTransport
 import com.sl.meteoone.core.network.DefaultBoundedHttpsTransport
@@ -28,7 +28,12 @@ import com.sl.meteoone.forecast.data.openmeteo.OpenMeteoForecastMapper
 import com.sl.meteoone.forecast.data.openmeteo.OpenMeteoForecastRequestPlanner
 import com.sl.meteoone.forecast.data.openmeteo.OpenMeteoModel
 import com.sl.meteoone.forecast.data.transport.ForecastHttpAdapter
+import com.sl.meteoone.forecast.data.transport.ForecastTransportFailure
+import com.sl.meteoone.forecast.data.transport.requireBody
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticProbe
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailure
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailureReason
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticStage
 import com.sl.meteoone.forecast.domain.NoOpForecastDiagnosticProbe
 import com.sl.meteoone.forecast.domain.FORECAST_HORIZON_HOURS
 import com.sl.meteoone.forecast.domain.FORECAST_HOURLY_CADENCE
@@ -83,6 +88,7 @@ internal class ProductionForecastSourceExecutor(
     private val dwdDecompress: (ByteArray) -> ByteArray,
     private val openMeteoMapper: OpenMeteoForecastMapper = OpenMeteoForecastMapper(),
     private val officialMapper: OfficialGribForecastMapper = OfficialGribForecastMapper(),
+    private val diagnostics: ForecastDiagnosticProbe = NoOpForecastDiagnosticProbe,
 ) : ForecastSourceExecutor {
     override fun openMeteo(
         model: OpenMeteoModel,
@@ -90,16 +96,17 @@ internal class ProductionForecastSourceExecutor(
         location: ForecastLocation,
         generatedAt: Instant,
     ): SourceForecast {
-        val request = OpenMeteoForecastRequestPlanner.plan(model, coordinate, generatedAt)
-        val payload = httpAdapter.newOrdinaryCall(request)
-            .requireBody("Open-Meteo ${model.apiId}")
-            .toString(Charsets.UTF_8)
-        return openMeteoMapper.map(
-            request = request,
-            generatedAt = generatedAt,
-            location = location,
-            payload = payload,
-        )
+        val provider = ForecastProvider.OPEN_METEO
+        val family = model.modelFamily
+        val request = stage(provider, family, ForecastDiagnosticStage.REQUEST_PLAN) {
+            OpenMeteoForecastRequestPlanner.plan(model, coordinate, generatedAt)
+        }
+        val payload = stage(provider, family, ForecastDiagnosticStage.FORECAST_DOWNLOAD) {
+            httpAdapter.newOrdinaryCall(request).requireBody("Open-Meteo ${model.apiId}")
+        }
+        return stage(provider, family, ForecastDiagnosticStage.FORECAST_MAPPING) {
+            openMeteoMapper.map(request, generatedAt, location, payload.toString(Charsets.UTF_8))
+        }
     }
 
     override fun noaa(
@@ -109,15 +116,20 @@ internal class ProductionForecastSourceExecutor(
         location: ForecastLocation,
         generatedAt: Instant,
     ): SourceForecast {
-        val plan = NoaaGfsRequestPlanner.plan(modelRun, coordinate, forecastHour)
-        val payload = httpAdapter.newOrdinaryCall(plan.request).requireBody("NOAA GFS")
-        return officialMapper.map(
-            provider = plan.provider,
-            modelRun = plan.modelRun,
-            generatedAt = generatedAt,
-            location = location,
-            fields = gribDecoder.decode(GribDecodeRequest.noaa(payload, plan)),
-        )
+        val provider = ForecastProvider.NOAA_NOMADS
+        val family = ModelFamily.NOAA_GFS
+        val plan = stage(provider, family, ForecastDiagnosticStage.REQUEST_PLAN) {
+            NoaaGfsRequestPlanner.plan(modelRun, coordinate, forecastHour)
+        }
+        val payload = stage(provider, family, ForecastDiagnosticStage.FORECAST_DOWNLOAD) {
+            httpAdapter.newOrdinaryCall(plan.request).requireBody("NOAA GFS")
+        }
+        val fields = stage(provider, family, ForecastDiagnosticStage.GRIB_DECODE) {
+            gribDecoder.decode(GribDecodeRequest.noaa(payload, plan))
+        }
+        return stage(provider, family, ForecastDiagnosticStage.FORECAST_MAPPING) {
+            officialMapper.map(plan.provider, plan.modelRun, generatedAt, location, fields)
+        }
     }
 
     override fun ecmwf(
@@ -127,29 +139,30 @@ internal class ProductionForecastSourceExecutor(
         location: ForecastLocation,
         generatedAt: Instant,
     ): SourceForecast {
-        val plan = EcmwfIfsRequestPlanner.plan(modelRun, forecastHour)
-        val index = httpAdapter.newOrdinaryCall(plan.indexRequest)
-            .requireBody("ECMWF IFS index")
-            .toString(Charsets.UTF_8)
-        val rangePlan = EcmwfIfsFieldSelector.select(
-            indexContent = index,
-            plan = plan,
-            fields = setOf(EcmwfSurfaceField.TEMPERATURE_2M),
-        ).single()
-        val payload = httpAdapter.newFieldRangeCall(rangePlan).requireBody("ECMWF IFS field")
-        return officialMapper.map(
-            provider = plan.provider,
-            modelRun = plan.modelRun,
-            generatedAt = generatedAt,
-            location = location,
-            fields = gribDecoder.decode(
-                GribDecodeRequest.ecmwf(
-                    payload = payload,
-                    plan = rangePlan,
-                    coordinate = coordinate,
-                ),
-            ),
-        )
+        val provider = ForecastProvider.ECMWF_OPEN_DATA
+        val family = ModelFamily.ECMWF_IFS
+        val plan = stage(provider, family, ForecastDiagnosticStage.REQUEST_PLAN) {
+            EcmwfIfsRequestPlanner.plan(modelRun, forecastHour)
+        }
+        val index = stage(provider, family, ForecastDiagnosticStage.ECMWF_INDEX_DOWNLOAD) {
+            httpAdapter.newOrdinaryCall(plan.indexRequest).requireBody("ECMWF IFS index").toString(Charsets.UTF_8)
+        }
+        val rangePlan = stage(provider, family, ForecastDiagnosticStage.ECMWF_INDEX_SELECTION) {
+            EcmwfIfsFieldSelector.select(
+                indexContent = index,
+                plan = plan,
+                fields = setOf(EcmwfSurfaceField.TEMPERATURE_2M),
+            ).single()
+        }
+        val payload = stage(provider, family, ForecastDiagnosticStage.ECMWF_RANGE_DOWNLOAD) {
+            httpAdapter.newFieldRangeCall(rangePlan).requireBody("ECMWF IFS field")
+        }
+        val fields = stage(provider, family, ForecastDiagnosticStage.GRIB_DECODE) {
+            gribDecoder.decode(GribDecodeRequest.ecmwf(payload, rangePlan, coordinate))
+        }
+        return stage(provider, family, ForecastDiagnosticStage.FORECAST_MAPPING) {
+            officialMapper.map(plan.provider, plan.modelRun, generatedAt, location, fields)
+        }
     }
 
     override fun dwd(
@@ -159,37 +172,77 @@ internal class ProductionForecastSourceExecutor(
         location: ForecastLocation,
         generatedAt: Instant,
     ): SourceForecast {
-        val plan = DwdIconRequestPlanner.plan(
-            modelRun = modelRun,
-            forecastHour = forecastHour,
-            field = DwdIconField.TEMPERATURE_2M,
-        )
-        val compressed = httpAdapter.newOrdinaryCall(plan.request).requireBody("DWD ICON field")
-        val payload = dwdDecompress(compressed)
-        return officialMapper.map(
-            provider = plan.provider,
-            modelRun = plan.modelRun,
-            generatedAt = generatedAt,
-            location = location,
-            fields = gribDecoder.decode(
+        val provider = ForecastProvider.DWD_OPEN_DATA
+        val family = ModelFamily.DWD_ICON
+        val plan = stage(provider, family, ForecastDiagnosticStage.REQUEST_PLAN) {
+            DwdIconRequestPlanner.plan(modelRun, forecastHour, DwdIconField.TEMPERATURE_2M)
+        }
+        val compressed = stage(provider, family, ForecastDiagnosticStage.FORECAST_DOWNLOAD) {
+            httpAdapter.newOrdinaryCall(plan.request).requireBody("DWD ICON field")
+        }
+        val payload = stage(provider, family, ForecastDiagnosticStage.DWD_DECOMPRESSION) {
+            dwdDecompress(compressed)
+        }
+        val fields = stage(provider, family, ForecastDiagnosticStage.GRIB_DECODE) {
+            gribDecoder.decode(
                 GribDecodeRequest.dwd(
                     payload = payload,
                     plan = plan,
                     coordinate = coordinate,
                     geometryPlan = DwdIconGridGeometryPlanner.plan(modelRun),
                 ),
-            ),
-        )
+            )
+        }
+        return stage(provider, family, ForecastDiagnosticStage.FORECAST_MAPPING) {
+            officialMapper.map(plan.provider, plan.modelRun, generatedAt, location, fields)
+        }
     }
+
+    private inline fun <T> stage(
+        provider: ForecastProvider,
+        family: ModelFamily,
+        stage: ForecastDiagnosticStage,
+        block: () -> T,
+    ): T = diagnosticStage(diagnostics, provider, family, stage, block)
 }
 
-private fun BoundedHttpsCall.requireBody(label: String): ByteArray =
-    when (val result = execute()) {
-        is BoundedHttpsResult.Success -> result.response.body
-        is BoundedHttpsResult.Failure -> throw IllegalStateException(
-            "$label transport failed: ${result.reason}",
-        )
+private fun BoundedHttpsResult.Failure.toDiagnostic(stage: ForecastDiagnosticStage): ForecastDiagnosticFailure {
+    val reason = if (httpStatus != null) {
+        ForecastDiagnosticFailureReason.HTTP_STATUS
+    } else {
+        when (reason) {
+            BoundedHttpsFailureReason.CANCELLED -> ForecastDiagnosticFailureReason.CANCELLED
+            BoundedHttpsFailureReason.IO -> ForecastDiagnosticFailureReason.IO
+            BoundedHttpsFailureReason.RESPONSE_TOO_LARGE -> ForecastDiagnosticFailureReason.RESPONSE_TOO_LARGE
+            BoundedHttpsFailureReason.INVALID_RESPONSE -> ForecastDiagnosticFailureReason.INVALID_RESPONSE
+        }
     }
+    return ForecastDiagnosticFailure(stage, reason, httpStatus)
+}
+
+private inline fun <T> diagnosticStage(
+    diagnostics: ForecastDiagnosticProbe,
+    provider: ForecastProvider,
+    family: ModelFamily,
+    stage: ForecastDiagnosticStage,
+    block: () -> T,
+): T = try {
+    block()
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (failure: ForecastTransportFailure) {
+    diagnostics.sourceFailure(provider, family, failure.failure.toDiagnostic(stage))
+    throw failure
+} catch (error: IllegalArgumentException) {
+    diagnostics.sourceFailure(provider, family, ForecastDiagnosticFailure(stage, ForecastDiagnosticFailureReason.INVALID_DATA))
+    throw error
+} catch (error: Exception) {
+    diagnostics.sourceFailure(provider, family, ForecastDiagnosticFailure(stage, ForecastDiagnosticFailureReason.UNEXPECTED))
+    throw error
+} catch (error: LinkageError) {
+    diagnostics.sourceFailure(provider, family, ForecastDiagnosticFailure(stage, ForecastDiagnosticFailureReason.NATIVE_LINKAGE))
+    throw error
+}
 
 internal fun productionForecastSourceExecutor(
     context: Context,
@@ -208,7 +261,12 @@ internal fun productionForecastSourceExecutor(
         httpAdapter = httpAdapter,
         gribDecoder = EcCodesGribFieldDecoder(
             nativeSession = nativeSession,
-            dwdGeometryProvider = geometryProvider,
+            dwdGeometryProvider = { plan ->
+                diagnosticStage(
+                    diagnostics, ForecastProvider.DWD_OPEN_DATA, ModelFamily.DWD_ICON,
+                    ForecastDiagnosticStage.DWD_GEOMETRY,
+                ) { geometryProvider.geometryFor(plan) }
+            },
             onNativeDecodeSuccess = { context ->
                 diagnostics.nativeDecodeSucceeded(
                     when (context) {
@@ -223,6 +281,7 @@ internal fun productionForecastSourceExecutor(
             },
         ),
         dwdDecompress = decompressor::decompress,
+        diagnostics = diagnostics,
     )
 }
 
@@ -403,9 +462,11 @@ class M1ForecastEngine internal constructor(
     ): ForecastSourceResult {
         val identity = ForecastSourceIdentity(provider, modelFamily)
         return try {
-            val forecast = block()
-            require(forecast.origin.provider == provider && forecast.origin.modelFamily == modelFamily) {
-                "Forecast source provenance does not match the attempted source identity"
+            val forecast = diagnosticStage(diagnostics, provider, modelFamily, ForecastDiagnosticStage.SOURCE_EXECUTION, block)
+            diagnosticStage(diagnostics, provider, modelFamily, ForecastDiagnosticStage.SOURCE_IDENTITY) {
+                require(forecast.origin.provider == provider && forecast.origin.modelFamily == modelFamily) {
+                    "Forecast source provenance does not match the attempted source identity"
+                }
             }
             ForecastSourceResult.Success(forecast)
         } catch (cancelled: CancellationException) {
@@ -424,6 +485,10 @@ class M1ForecastEngine internal constructor(
         is ForecastSourceResult.Success -> {
             val hourly = forecast.hourly.filter { it.time in horizon }
             if (hourly.isEmpty()) {
+                diagnostics.sourceFailure(
+                    identity.provider, identity.modelFamily,
+                    ForecastDiagnosticFailure(ForecastDiagnosticStage.HORIZON_SELECTION, ForecastDiagnosticFailureReason.OUTSIDE_HORIZON),
+                )
                 ForecastSourceResult.Failure(identity)
             } else if (hourly.size == forecast.hourly.size) {
                 this

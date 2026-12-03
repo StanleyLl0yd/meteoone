@@ -72,7 +72,14 @@ enum class BoundedHttpsFailureReason {
 sealed interface BoundedHttpsResult {
     data class Success(val response: BoundedHttpsResponse) : BoundedHttpsResult
 
-    data class Failure(val reason: BoundedHttpsFailureReason) : BoundedHttpsResult
+    data class Failure(
+        val reason: BoundedHttpsFailureReason,
+        val httpStatus: Int? = null,
+    ) : BoundedHttpsResult {
+        init {
+            require(httpStatus == null || (reason == BoundedHttpsFailureReason.INVALID_RESPONSE && httpStatus in 100..599))
+        }
+    }
 }
 
 interface BoundedHttpsCall {
