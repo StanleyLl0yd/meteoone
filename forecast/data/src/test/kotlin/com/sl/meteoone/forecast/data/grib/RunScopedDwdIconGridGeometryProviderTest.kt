@@ -100,7 +100,7 @@ class RunScopedDwdIconGridGeometryProviderTest {
     @Test
     fun `geometry HTTP status survives response validation`() {
         val transport = GeometryTransport().apply {
-            failLongitudeForRunToken = "2026091000"
+            failLongitudeForRunToken = "2026091018"
             failureStatus = 404
         }
         val failure = assertFailsWith<ForecastTransportFailure> {
