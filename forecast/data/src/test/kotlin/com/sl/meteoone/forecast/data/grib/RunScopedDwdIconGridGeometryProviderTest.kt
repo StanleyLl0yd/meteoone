@@ -9,6 +9,7 @@ import com.sl.meteoone.core.network.BoundedHttpsTransport
 import com.sl.meteoone.forecast.data.dwd.BoundedDwdBzip2Decompressor
 import com.sl.meteoone.forecast.data.dwd.DwdIconGridGeometryPlanner
 import com.sl.meteoone.forecast.data.transport.ForecastHttpAdapter
+import com.sl.meteoone.forecast.data.transport.ForecastTransportFailure
 import java.io.ByteArrayOutputStream
 import java.time.Instant
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorOutputStream
@@ -86,12 +87,27 @@ class RunScopedDwdIconGridGeometryProviderTest {
         val planB = DwdIconGridGeometryPlanner.plan(runB)
         val geometryA = provider.geometryFor(planA)
 
-        assertFailsWith<IllegalStateException> {
+        val failure = assertFailsWith<ForecastTransportFailure> {
             provider.geometryFor(planB)
         }
+        assertEquals(BoundedHttpsFailureReason.IO, failure.failure.reason)
+        assertEquals(null, failure.failure.httpStatus)
         assertSame(geometryA, provider.geometryFor(planA))
         assertEquals(5, transport.requests.size)
         assertEquals(2, transport.requests.count { it.uri == planB.longitudeRequest.uri })
+    }
+
+    @Test
+    fun `geometry HTTP status survives response validation`() {
+        val transport = GeometryTransport().apply {
+            failLongitudeForRunToken = "2026091000"
+            failureStatus = 404
+        }
+        val failure = assertFailsWith<ForecastTransportFailure> {
+            provider(transport, geometrySession()).geometryFor(DwdIconGridGeometryPlanner.plan(runA))
+        }
+        assertEquals(BoundedHttpsFailureReason.INVALID_RESPONSE, failure.failure.reason)
+        assertEquals(404, failure.failure.httpStatus)
     }
 
     @Test
@@ -192,6 +208,7 @@ class RunScopedDwdIconGridGeometryProviderTest {
     private class GeometryTransport : BoundedHttpsTransport {
         val requests = mutableListOf<BoundedHttpsRequest>()
         var failLongitudeForRunToken: String? = null
+        var failureStatus: Int? = null
 
         override fun newCall(request: BoundedHttpsRequest): BoundedHttpsCall {
             requests += request
@@ -200,7 +217,9 @@ class RunScopedDwdIconGridGeometryProviderTest {
                 path.contains("/clon/") &&
                     failLongitudeForRunToken?.let(path::contains) == true
             val result = if (shouldFail) {
-                BoundedHttpsResult.Failure(BoundedHttpsFailureReason.IO)
+                failureStatus?.let { status ->
+                    BoundedHttpsResult.Success(BoundedHttpsResponse(status, emptyMap(), byteArrayOf()))
+                } ?: BoundedHttpsResult.Failure(BoundedHttpsFailureReason.IO)
             } else {
                 val marker = if (path.contains("/clat/")) "latitude" else "longitude"
                 BoundedHttpsResult.Success(

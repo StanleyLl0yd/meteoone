@@ -127,3 +127,14 @@ private fun invalidResponse(statusCode: Int? = null): BoundedHttpsResult.Failure
         reason = BoundedHttpsFailureReason.INVALID_RESPONSE,
         httpStatus = statusCode?.takeIf { it in 100..599 },
     )
+
+internal class ForecastTransportFailure(
+    val failure: BoundedHttpsResult.Failure,
+    label: String,
+) : IllegalStateException("$label transport failed: ${failure.reason}")
+
+internal fun BoundedHttpsCall.requireBody(label: String): ByteArray =
+    when (val result = execute()) {
+        is BoundedHttpsResult.Success -> result.response.body
+        is BoundedHttpsResult.Failure -> throw ForecastTransportFailure(result, label)
+    }

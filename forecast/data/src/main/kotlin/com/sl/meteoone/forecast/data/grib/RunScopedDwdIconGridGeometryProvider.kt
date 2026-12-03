@@ -1,10 +1,10 @@
 package com.sl.meteoone.forecast.data.grib
 
-import com.sl.meteoone.core.network.BoundedHttpsResult
 import com.sl.meteoone.forecast.data.dwd.BoundedDwdBzip2Decompressor
 import com.sl.meteoone.forecast.data.dwd.DwdIconGridGeometryPlan
 import com.sl.meteoone.forecast.data.source.OfficialSourceRequest
 import com.sl.meteoone.forecast.data.transport.ForecastHttpAdapter
+import com.sl.meteoone.forecast.data.transport.requireBody
 
 /**
  * Loads DWD ICON CLAT/CLON geometry for exactly one validated model run at a time.
@@ -47,10 +47,5 @@ internal class RunScopedDwdIconGridGeometryProvider(
         request: OfficialSourceRequest,
         label: String,
     ): ByteArray =
-        when (val result = httpAdapter.newOrdinaryCall(request).execute()) {
-            is BoundedHttpsResult.Success -> result.response.body
-            is BoundedHttpsResult.Failure -> throw IllegalStateException(
-                "DWD ICON $label transport failed: ${result.reason}",
-            )
-        }
+        httpAdapter.newOrdinaryCall(request).requireBody("DWD ICON $label")
 }

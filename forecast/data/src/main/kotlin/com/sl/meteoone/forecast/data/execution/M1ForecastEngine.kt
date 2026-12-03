@@ -29,6 +29,8 @@ import com.sl.meteoone.forecast.data.openmeteo.OpenMeteoForecastMapper
 import com.sl.meteoone.forecast.data.openmeteo.OpenMeteoForecastRequestPlanner
 import com.sl.meteoone.forecast.data.openmeteo.OpenMeteoModel
 import com.sl.meteoone.forecast.data.transport.ForecastHttpAdapter
+import com.sl.meteoone.forecast.data.transport.ForecastTransportFailure
+import com.sl.meteoone.forecast.data.transport.requireBody
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticProbe
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailure
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailureReason
@@ -204,17 +206,6 @@ internal class ProductionForecastSourceExecutor(
         block: () -> T,
     ): T = diagnosticStage(diagnostics, provider, family, stage, block)
 }
-
-private class ForecastTransportFailure(
-    val failure: BoundedHttpsResult.Failure,
-    label: String,
-) : IllegalStateException("$label transport failed: ${failure.reason}")
-
-private fun BoundedHttpsCall.requireBody(label: String): ByteArray =
-    when (val result = execute()) {
-        is BoundedHttpsResult.Success -> result.response.body
-        is BoundedHttpsResult.Failure -> throw ForecastTransportFailure(result, label)
-    }
 
 private fun BoundedHttpsResult.Failure.toDiagnostic(stage: ForecastDiagnosticStage): ForecastDiagnosticFailure {
     val reason = if (httpStatus != null) {
