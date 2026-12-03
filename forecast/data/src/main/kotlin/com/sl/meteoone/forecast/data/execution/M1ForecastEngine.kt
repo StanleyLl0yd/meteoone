@@ -6,7 +6,6 @@ import com.sl.meteoone.core.model.ForecastLocation
 import com.sl.meteoone.core.model.ForecastProvider
 import com.sl.meteoone.core.model.ModelFamily
 import com.sl.meteoone.core.model.SourceForecast
-import com.sl.meteoone.core.network.BoundedHttpsCall
 import com.sl.meteoone.core.network.BoundedHttpsFailureReason
 import com.sl.meteoone.core.network.BoundedHttpsResult
 import com.sl.meteoone.core.network.BoundedHttpsTransport
