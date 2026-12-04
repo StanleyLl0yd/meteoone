@@ -39,7 +39,7 @@ class OfficialGribForecastMapper {
             .distinct()
             .groupBy { it.validTime }
             .toSortedMap()
-            .map { (validTime, timeFields) -> mapHour(validTime, timeFields) }
+            .map { (validTime, timeFields) -> mapHour(provider, validTime, timeFields) }
 
         return SourceForecast(
             origin = ForecastOrigin(
@@ -54,17 +54,27 @@ class OfficialGribForecastMapper {
     }
 
     private fun mapHour(
+        provider: ForecastProvider,
         validTime: Instant,
         fields: List<DecodedGribField>,
     ): HourlyWeatherPoint {
-        val byParameter = fields.groupBy { it.parameter }
-        require(byParameter.values.all { it.size == 1 }) {
-            "Decoded GRIB contains duplicate parameters at $validTime"
-        }
         fields.forEach(::validateUnitAndValue)
+        val byParameter = fields.groupBy { it.parameter }.mapValues { (parameter, candidates) ->
+            if (candidates.size == 1) {
+                candidates.single()
+            } else {
+                require(
+                    provider == ForecastProvider.NOAA_NOMADS &&
+                        parameter == GribForecastParameter.PRECIPITATION_ACCUMULATION,
+                ) {
+                    "Decoded GRIB contains duplicate parameters at $validTime"
+                }
+                selectNoaaPrecipitation(candidates)
+            }
+        }
 
         fun field(parameter: GribForecastParameter): DecodedGribField? =
-            byParameter[parameter]?.single()
+            byParameter[parameter]
 
         val temperatureC = field(GribForecastParameter.TEMPERATURE_2M)
             ?.value
@@ -113,6 +123,15 @@ class OfficialGribForecastMapper {
                 ForecastInterval(start = it, end = validTime)
             },
         )
+    }
+
+    // GFS publishes reset-period and run-total accumulations with the same end time.
+    private fun selectNoaaPrecipitation(fields: List<DecodedGribField>): DecodedGribField {
+        val byStart = fields.groupBy { requireNotNull(it.intervalStart) }
+        require(byStart.values.all { it.size == 1 }) {
+            "Conflicting NOAA precipitation values for the same interval"
+        }
+        return byStart.getValue(byStart.keys.max()).single()
     }
 
     private fun validateUnitAndValue(field: DecodedGribField) {
