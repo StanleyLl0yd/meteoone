@@ -9,9 +9,12 @@ import com.sl.meteoone.core.model.ForecastCoordinate
 import com.sl.meteoone.core.model.ForecastLocation
 import com.sl.meteoone.core.model.ForecastProvider
 import com.sl.meteoone.core.model.ModelFamily
+import com.sl.meteoone.core.network.BoundedHttpsRequest
+import com.sl.meteoone.core.network.BoundedHttpsResult
 import com.sl.meteoone.core.network.DefaultBoundedHttpsTransport
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailure
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticProbe
+import java.net.URI
 import java.time.Instant
 
 class EcmwfProbeInstrumentation : Instrumentation() {
@@ -51,9 +54,18 @@ class EcmwfProbeInstrumentation : Instrumentation() {
                 elevationMeters = null,
                 timeZoneId = "UTC",
             )
+            val transport = DefaultBoundedHttpsTransport()
+            val control = transport.newCall(
+                BoundedHttpsRequest(URI("https://www.google.com/generate_204"), 1024L),
+            ).execute()
+            val controlStatus = when (control) {
+                is BoundedHttpsResult.Success -> "status=${control.response.statusCode}"
+                is BoundedHttpsResult.Failure -> "failure=${control.reason}"
+            }
+            System.err.println("ECMWF_PROBE_IO HTTPS control $controlStatus")
             val forecast = productionForecastSourceExecutor(
                 targetContext,
-                DefaultBoundedHttpsTransport(),
+                transport,
                 probe,
             ).ecmwf(modelRun, 12, coordinate, location, generatedAt)
             check(forecast.origin.provider == ForecastProvider.ECMWF_OPEN_DATA)

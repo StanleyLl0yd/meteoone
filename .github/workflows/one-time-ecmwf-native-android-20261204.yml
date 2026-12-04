@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/one-time-ecmwf-native-android-20261204.yml
       - research/grib_decoder_candidates/one_time_ecmwf_android_probe.sh
+      - core/network/src/main/kotlin/com/sl/meteoone/core/network/DefaultBoundedHttpsTransport.kt
       - forecast/data/src/androidTest/**
       - forecast/data/build.gradle.kts
 permissions: {}

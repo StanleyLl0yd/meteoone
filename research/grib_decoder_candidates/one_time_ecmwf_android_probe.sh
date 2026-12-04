@@ -85,7 +85,7 @@ instrument_status=0
 device shell am instrument -w -r "$pkg/com.sl.meteoone.forecast.data.execution.EcmwfProbeInstrumentation" \
   | tr -d '\r' | tee "$RUNNER_TEMP/ecmwf-instrument.txt" || instrument_status=$?
 if (( instrument_status != 0 )) || ! grep -Fxq 'INSTRUMENTATION_CODE: -1' "$RUNNER_TEMP/ecmwf-instrument.txt"; then
-  device shell dumpsys connectivity | head -n 40 || true
+  device logcat -b main -d -t 2000 'System.err:W' '*:S' | grep -F ECMWF_PROBE_IO || true
 fi
 test "$instrument_status" -eq 0
 grep -F 'ECMWF_ANDROID_JNI=PASS nativeDecodes=1 transport=live-https' "$RUNNER_TEMP/ecmwf-instrument.txt"
