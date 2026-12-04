@@ -28,7 +28,7 @@ internal object GhcnhObservationParser {
         expectedYear: Int,
         retain: (Instant) -> Boolean = { true },
     ): List<GhcnhRawObservation> {
-        require(expectedStationId.matches(Regex("^[A-Z0-9]{11}$"))) {
+        require(GHCNH_STATION_ID.matches(expectedStationId)) {
             "Expected GHCNh station id is invalid"
         }
         require(expectedYear in 1790..9999) {

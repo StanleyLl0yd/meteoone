@@ -50,6 +50,37 @@ class GhcnhObservationSourceTest {
     }
 
     @Test
+    fun preservesExactHyphenAndMixedCaseIdentifiersAcrossRequestAndObservationParsing() {
+        listOf("ACU55-00189", "USUabc_d-12").forEach { id ->
+            val transport = RecordingTransport {
+                success(fixture(id, "2026-09-20T12:00:00Z", "11.2", "5"))
+            }
+            val result = GhcnhObservationSource(transport).observations(
+                listOf(candidate(id, 1.0)),
+                Instant.parse("2026-09-20T00:00:00Z"),
+                Instant.parse("2026-09-21T00:00:00Z"),
+            )
+            val series = assertIs<GhcnhObservationsResult.Available>(result).series
+            assertEquals(id, series.station.stationId)
+            assertEquals(id, series.evidence.single().stationId)
+            assertEquals("$GHCNH_OBSERVATION_ROOT_PATH/2026/psv/GHCNh_${id}_2026.psv",
+                transport.requests.single().uri.rawPath)
+        }
+    }
+
+    @Test
+    fun unsafeAndEncodedStationPathsRemainRejected() {
+        listOf("USUabc/d-12", "USUabc.d-12", "USUabc%d-12", "USUabc\\d-12", "USUabc d-12").forEach { id ->
+            assertFailsWith<IllegalArgumentException> { GhcnhObservationRequestPlanner.plan(id, 2026) }
+            assertFailsWith<IllegalArgumentException> { candidate(id, 1.0) }
+        }
+        val request = GhcnhObservationRequestPlanner.plan("USUabc_d-12", 2026)
+        assertFailsWith<IllegalArgumentException> {
+            request.copy(uri = URI.create(request.uri.toASCIIString().replace("abc_d-12", "abc%5Fd-12")))
+        }
+    }
+
+    @Test
     fun fallsBackWhenNearestStationHasNoUsableRequestedPeriodEvidence() {
         val transport = RecordingTransport { request ->
             val station = stationFromPath(request.uri.path)

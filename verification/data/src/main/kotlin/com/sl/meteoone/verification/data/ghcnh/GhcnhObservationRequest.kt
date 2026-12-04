@@ -13,7 +13,7 @@ internal data class GhcnhObservationRequest(
     val maxResponseBytes: Long = GHCNH_OBSERVATION_MAX_RESPONSE_BYTES,
 ) {
     init {
-        require(stationId.matches(Regex("^[A-Z0-9]{11}$"))) {
+        require(GHCNH_STATION_ID.matches(stationId)) {
             "GHCNh observation station id is invalid"
         }
         require(year in 1790..9999) {
@@ -33,7 +33,7 @@ internal data class GhcnhObservationRequest(
         }
         val expectedPath =
             "$GHCNH_OBSERVATION_ROOT_PATH/$year/psv/GHCNh_${stationId}_$year.psv"
-        require(uri.path == expectedPath) {
+        require(uri.rawPath == expectedPath) {
             "GHCNh observation request path does not match station/year identity"
         }
         require(uri.rawQuery == null) {
@@ -53,6 +53,7 @@ internal object GhcnhObservationRequestPlanner {
         stationId: String,
         year: Int,
     ): GhcnhObservationRequest {
+        require(GHCNH_STATION_ID.matches(stationId)) { "GHCNh observation station id is invalid" }
         val path =
             "$GHCNH_OBSERVATION_ROOT_PATH/$year/psv/GHCNh_${stationId}_$year.psv"
         return GhcnhObservationRequest(
