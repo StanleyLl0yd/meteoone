@@ -49,6 +49,9 @@ import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.CancellationException
 
+private const val DWD_PREVIOUS_CYCLE_LIMIT = 2
+private const val DWD_CYCLE_HOURS = 6
+
 internal interface ForecastSourceExecutor {
     fun openMeteo(
         model: OpenMeteoModel,
@@ -375,7 +378,7 @@ class M1ForecastEngine internal constructor(
                 )
             },
             attempt(ForecastProvider.DWD_OPEN_DATA, ModelFamily.DWD_ICON) {
-                sourceExecutor.dwd(
+                dwdWithPublicationFallback(
                     modelRun = modelRun,
                     forecastHour = hourlyForecastHour,
                     coordinate = coordinate,
@@ -453,6 +456,36 @@ class M1ForecastEngine internal constructor(
             successfulSources = combined.successfulSources.map { it.toM1Identity() },
             failedSources = combined.failedSources.map { it.toM1Identity() },
         )
+    }
+
+    private fun dwdWithPublicationFallback(
+        modelRun: Instant,
+        forecastHour: Int,
+        coordinate: ForecastCoordinate,
+        location: ForecastLocation,
+        generatedAt: Instant,
+    ): SourceForecast {
+        val validTime = modelRun.plusSeconds(forecastHour * 3600L)
+        fun fetch(run: Instant): SourceForecast {
+            val hour = ForecastOfficialRunPolicy.hourlyForecastHour(run, generatedAt)
+            val forecast = sourceExecutor.dwd(run, hour, coordinate, location, generatedAt)
+            require(forecast.origin.modelRun == run && forecast.hourly.singleOrNull()?.time == validTime) {
+                "DWD cross-check must preserve the requested run and valid time"
+            }
+            return forecast
+        }
+
+        // Only a missing published run permits older DWD evidence; never retry invalid data.
+        var candidate = modelRun
+        repeat(DWD_PREVIOUS_CYCLE_LIMIT) {
+            try {
+                return fetch(candidate)
+            } catch (failure: ForecastTransportFailure) {
+                if (failure.failure.httpStatus != 404) throw failure
+                candidate = candidate.minusSeconds(DWD_CYCLE_HOURS * 3600L)
+            }
+        }
+        return fetch(candidate)
     }
 
     private fun attempt(
