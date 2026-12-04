@@ -8,7 +8,10 @@ import com.sl.meteoone.core.model.HourlyWeatherPoint
 import com.sl.meteoone.core.model.ModelFamily
 import com.sl.meteoone.core.model.SourceForecast
 import com.sl.meteoone.core.model.WeatherCondition
+import com.sl.meteoone.core.network.BoundedHttpsFailureReason
+import com.sl.meteoone.core.network.BoundedHttpsResult
 import com.sl.meteoone.forecast.data.openmeteo.OpenMeteoModel
+import com.sl.meteoone.forecast.data.transport.ForecastTransportFailure
 import com.sl.meteoone.forecast.domain.ForecastOfficialRunPolicy
 import com.sl.meteoone.forecast.domain.ForecastSourceIdentity
 import com.sl.meteoone.forecast.verification.VerificationWeightSampleSource
@@ -85,6 +88,61 @@ class M1ForecastEngineTest {
             executor.openMeteoModels,
         )
         assertEquals(emptyList(), available.failedSources)
+    }
+
+    @Test
+    fun dwdMissingCyclesUseAtMostTwoPreviousRunsWithoutChangingValidTime() {
+        val executor = FakeForecastSourceExecutor(dwdHttpFailures = listOf(404, 404))
+        val available = assertIs<M1ForecastEngineResult.Available>(
+            M1ForecastEngine(executor).forecast(location, generatedAt),
+        )
+        assertEquals(
+            listOf(
+                Instant.parse("2026-09-14T00:00:00Z"),
+                Instant.parse("2026-09-13T18:00:00Z"),
+                Instant.parse("2026-09-13T12:00:00Z"),
+            ),
+            executor.dwdRuns,
+        )
+        assertEquals(listOf(13, 19, 25), executor.dwdHours)
+        assertEquals(listOf(13), executor.noaaHours)
+        assertEquals(listOf(15), executor.ecmwfHours)
+        val dwd = available.sourceForecasts.single { it.origin.provider == ForecastProvider.DWD_OPEN_DATA }
+        assertEquals(executor.dwdRuns.last(), dwd.origin.modelRun)
+        assertEquals(Instant.parse("2026-09-14T13:00:00Z"), dwd.hourly.single().time)
+        assertEquals(6, available.successfulSources.size)
+        assertTrue(available.failedSources.isEmpty())
+    }
+
+    @Test
+    fun dwdStopsAfterThreeMissingRunsOrTheFirstOtherHttpFailure() {
+        listOf(
+            listOf(404, 404, 404, 404) to listOf(13, 19, 25),
+            listOf(503) to listOf(13),
+            listOf(404, 403, 404) to listOf(13, 19),
+        ).forEach { (failures, expectedHours) ->
+            val executor = FakeForecastSourceExecutor(dwdHttpFailures = failures)
+            val available = assertIs<M1ForecastEngineResult.Available>(
+                M1ForecastEngine(executor).forecast(location, generatedAt),
+            )
+            assertEquals(expectedHours, executor.dwdHours)
+            assertEquals(listOf(m1Identity(ForecastProvider.DWD_OPEN_DATA, ModelFamily.DWD_ICON)), available.failedSources)
+            assertEquals(72, available.forecast.hourly.size)
+            assertTrue(available.sourceForecasts.none { it.origin.provider == ForecastProvider.DWD_OPEN_DATA })
+        }
+    }
+
+    @Test
+    fun dwdFallbackRejectsIncorrectRunProvenanceWithoutFurtherRetry() {
+        val executor = FakeForecastSourceExecutor(
+            dwdHttpFailures = listOf(404),
+            dwdReturnedRun = Instant.parse("2026-09-14T00:00:00Z"),
+        )
+        val available = assertIs<M1ForecastEngineResult.Available>(
+            M1ForecastEngine(executor).forecast(location, generatedAt),
+        )
+        assertEquals(listOf(13, 19), executor.dwdHours)
+        assertEquals(listOf(m1Identity(ForecastProvider.DWD_OPEN_DATA, ModelFamily.DWD_ICON)), available.failedSources)
     }
 
     @Test
@@ -297,11 +355,14 @@ class M1ForecastEngineTest {
 
     private inner class FakeForecastSourceExecutor(
         private val failures: Set<ForecastSourceIdentity> = emptySet(),
+        private val dwdHttpFailures: List<Int> = emptyList(),
+        private val dwdReturnedRun: Instant? = null,
     ) : ForecastSourceExecutor {
         val modelRuns = linkedSetOf<Instant>()
         val noaaHours = mutableListOf<Int>()
         val ecmwfHours = mutableListOf<Int>()
         val dwdHours = mutableListOf<Int>()
+        val dwdRuns = mutableListOf<Instant>()
         val openMeteoModels = mutableListOf<OpenMeteoModel>()
 
         override fun openMeteo(
@@ -371,12 +432,19 @@ class M1ForecastEngineTest {
         ): SourceForecast {
             modelRuns += modelRun
             dwdHours += forecastHour
+            dwdRuns += modelRun
+            dwdHttpFailures.getOrNull(dwdRuns.lastIndex)?.let { status ->
+                throw ForecastTransportFailure(
+                    BoundedHttpsResult.Failure(BoundedHttpsFailureReason.INVALID_RESPONSE, status),
+                    "DWD test",
+                )
+            }
             val identity = ForecastSourceIdentity(ForecastProvider.DWD_OPEN_DATA, ModelFamily.DWD_ICON)
             failIfRequested(identity)
             return forecast(
                 provider = identity.provider,
                 modelFamily = identity.modelFamily,
-                modelRun = modelRun,
+                modelRun = dwdReturnedRun ?: modelRun,
                 firstTime = modelRun.plusSeconds(forecastHour * 3600L),
                 hours = 1,
             )
