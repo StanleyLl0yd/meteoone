@@ -1,0 +1,58 @@
+name: One-time ECMWF Android JNI probe
+on:
+  push:
+    branches: [probe/ecmwf-android-jni-20261204]
+    paths:
+      - .github/workflows/one-time-ecmwf-android-20261204.yml
+      - forecast/data/src/androidTest/**
+      - forecast/data/build.gradle.kts
+      - research/grib_decoder_candidates/one_time_ecmwf_android_probe.sh
+permissions: {}
+jobs:
+  android-jni:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          cmdline-tools-version: 15859902
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c
+        with:
+          cache-provider: basic
+          cache-read-only: true
+          validate-wrappers: true
+      - run: |
+          set -euo pipefail
+          python3 scripts/verify_ci_supply_chain.py
+          python3 scripts/verify_forecast_data_native_bundle.py
+          android sdk install platforms/android-37.1 build-tools/37.0.0
+          bash -n research/grib_decoder_candidates/one_time_ecmwf_android_probe.sh
+          ./gradlew --no-daemon --stacktrace :forecast:data:assembleDebugAndroidTest
+      - name: Enable KVM
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          test -c /dev/kvm
+          test -r /dev/kvm
+          test -w /dev/kvm
+      - name: Exercise packaged ARM64 libraries through Android native translation
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          avd-name: meteoone-ecmwf-jni-api33
+          script: bash research/grib_decoder_candidates/one_time_ecmwf_android_probe.sh
