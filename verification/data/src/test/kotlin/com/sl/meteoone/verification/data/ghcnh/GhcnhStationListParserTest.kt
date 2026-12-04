@@ -58,6 +58,74 @@ class GhcnhStationListParserTest {
     }
 
     @Test
+    fun parsesCurrentCountryCodeLayoutWithoutInventingIcao() {
+        val content = listOf(
+            "ACL000BARA9  17.5910  -61.8210    5.0 TX BARBUDA                                      AG",
+            "USW00003812  35.4317  -82.5378  645.6 NC ASHEVILLE AP                           72315 US",
+        ).joinToString("\n")
+        val stations = GhcnhStationListParser.parse(content)
+        assertEquals(listOf("ACL000BARA9", "USW00003812"), stations.map { it.stationId })
+        assertNull(stations[0].wmoId)
+        assertEquals("72315", stations[1].wmoId)
+        stations.forEach { assertNull(it.icao) }
+    }
+
+    @Test
+    fun malformedCountryAndLegacyIcaoRemainRejected() {
+        val base = "USW00003812  35.4317  -82.5378  645.6 NC ASHEVILLE AP                           72315 "
+        listOf("uS", "U1", "USA", "US  ", "U$1A").forEach { suffix ->
+            assertFailsWith<IllegalArgumentException> {
+                GhcnhStationListParser.parse(base + suffix)
+            }
+        }
+    }
+
+    @Test
+    fun currentLayoutPreservesExactSafeIdsAndTreatsObservedUnusableOptionalValuesAsMissing() {
+        val observed = "ACU55-00189  18.6000  -63.4700   10.0    SOMBRERO                                     AG"
+        val station = GhcnhStationListParser.parse(observed).single()
+        assertEquals("ACU55-00189", station.stationId)
+        assertEquals(10.0, station.elevationMeters)
+        assertNull(station.icao)
+        listOf("open", "of", "unkno", "260", "resol", "400").forEach { wmo ->
+            listOf("-999.0", "9999.0", "-999.9").forEach { elevation ->
+                val row = stationLine(
+                    id = "USUabc_d-12",
+                    latitude = "35.4317",
+                    longitude = "-82.5378",
+                    elevation = elevation,
+                    name = "PUBLIC FIXTURE",
+                    wmo = wmo,
+                ).take(86) + "US"
+                val parsed = GhcnhStationListParser.parse(row).single()
+                assertEquals("USUabc_d-12", parsed.stationId)
+                assertNull(parsed.elevationMeters)
+                assertNull(parsed.wmoId)
+            }
+        }
+    }
+
+    @Test
+    fun unknownOptionalValuesAndMalformedLegacyMetadataRemainRejected() {
+        fun row(elevation: String, wmo: String) = stationLine(
+            id = "USW00003812",
+            latitude = "35.4317",
+            longitude = "-82.5378",
+            elevation = elevation,
+            name = "PUBLIC FIXTURE",
+            wmo = wmo,
+        )
+        listOf(
+            row("645.6", "BAD").take(86) + "US",
+            row("9500.0", "72315").take(86) + "US",
+            row("645.6", "unkno"),
+            row("9999.0", "72315"),
+        ).forEach { invalid ->
+            assertFailsWith<IllegalArgumentException> { GhcnhStationListParser.parse(invalid) }
+        }
+    }
+
+    @Test
     fun trailingOptionalMetadataMayBeAbsent() {
         val line = stationLine(
             id = "RSM00026063",

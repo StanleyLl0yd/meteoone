@@ -63,7 +63,7 @@ data class GhcnhRawObservation(
     val values: Map<GhcnhVariable, GhcnhValueEvidence>,
 ) {
     init {
-        require(stationId.matches(Regex("^[A-Z0-9]{11}$"))) {
+        require(GHCNH_STATION_ID.matches(stationId)) {
             "GHCNh observation station id is invalid"
         }
         require(latitude.isFinite() && latitude in -90.0..90.0) {

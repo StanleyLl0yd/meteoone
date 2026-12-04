@@ -3,6 +3,9 @@ package com.sl.meteoone.verification.data.ghcnh
 internal object GhcnhStationListParser {
     private const val MIN_REQUIRED_COLUMNS = 42
     private const val MISSING_ELEVATION = -999.9
+    private val COUNTRY_CODE = Regex("^[A-Z]{2}$")
+    private val CURRENT_UNUSABLE_WMO = setOf("open", "of", "unkno", "260", "resol", "400")
+    private val CURRENT_MISSING_ELEVATION = setOf(-999.0, 9999.0)
 
     fun parse(content: String): List<GhcnhStationMetadata> {
         val stations = ArrayList<GhcnhStationMetadata>()
@@ -51,15 +54,21 @@ internal object GhcnhStationListParser {
                 "GHCNh station list line $lineNumber has unknown HCN/CRN flag: $value",
             )
         }
+        val currentLayout = line.length == 88 && COUNTRY_CODE.matches(line.substring(86))
         val wmoId = line.field(80, 85).ifBlank { null }
-        val icao = line.field(86, 90).ifBlank { null }
+            ?.takeUnless { currentLayout && it in CURRENT_UNUSABLE_WMO }
+        // The current catalog ends with a country code, not an ICAO identifier.
+        val icao = if (currentLayout) null else line.field(86, 90).ifBlank { null }
+        val elevation = elevationRaw.takeUnless {
+            it == MISSING_ELEVATION || (currentLayout && it in CURRENT_MISSING_ELEVATION)
+        }
 
         return try {
             GhcnhStationMetadata(
                 stationId = stationId,
                 latitude = latitude,
                 longitude = longitude,
-                elevationMeters = elevationRaw.takeUnless { it == MISSING_ELEVATION },
+                elevationMeters = elevation,
                 state = state,
                 name = name,
                 gsn = gsn,

@@ -1,5 +1,7 @@
 package com.sl.meteoone.verification.data.ghcnh
 
+internal val GHCNH_STATION_ID = Regex("^[A-Z0-9]{3}[A-Za-z0-9_-]{8}$")
+
 data class GhcnhStationMetadata(
     val stationId: String,
     val latitude: Double,
@@ -13,8 +15,8 @@ data class GhcnhStationMetadata(
     val icao: String?,
 ) {
     init {
-        require(STATION_ID.matches(stationId)) {
-            "GHCNh station id must contain exactly 11 uppercase alphanumeric characters"
+        require(GHCNH_STATION_ID.matches(stationId)) {
+            "GHCNh station id must be an exact 11-character safe provider identifier"
         }
         require(latitude.isFinite() && latitude in -90.0..90.0) {
             "GHCNh station latitude is invalid"
@@ -41,7 +43,6 @@ data class GhcnhStationMetadata(
     }
 
     private companion object {
-        val STATION_ID = Regex("^[A-Z0-9]{11}$")
         val STATE = Regex("^[A-Z]{2}$")
         val WMO_ID = Regex("^\\d{5}$")
         val ICAO = Regex("^[A-Z0-9]{4}$")
