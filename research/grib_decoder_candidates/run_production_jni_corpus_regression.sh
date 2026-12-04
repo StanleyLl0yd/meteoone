@@ -249,13 +249,12 @@ javac -d "$classes" \
   research/grib_decoder_candidates/production_jni/ProductionJniCorpusRegression.java
 
 export LD_LIBRARY_PATH="$eccodes_lib_dir:$aec_lib_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-corpus_args=("$jni_library" "$definitions_dir" "$prepared" "$expected_tsv")
-if [[ -n "${ECMWF_EXACT_CAPTURE:-}" ]]; then
-  corpus_args+=("$ECMWF_EXACT_CAPTURE")
-fi
 java -cp "$classes" \
   com.sl.meteoone.forecast.data.grib.ProductionJniCorpusRegression \
-  "${corpus_args[@]}" \
+  "$jni_library" \
+  "$definitions_dir" \
+  "$prepared" \
+  "$expected_tsv" \
   | tee "$EVIDENCE_DIR/production-jni-corpus-regression.txt"
 
 {

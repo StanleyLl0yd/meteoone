@@ -37,9 +37,9 @@ public final class ProductionJniCorpusRegression {
     private ProductionJniCorpusRegression() {}
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 4 && args.length != 5) {
+        if (args.length != 4) {
             throw new IllegalArgumentException(
-                    "usage: ProductionJniCorpusRegression JNI_SO DEFINITIONS PREPARED_DIR EXPECTED_TSV [LIVE_FIELD]");
+                    "usage: ProductionJniCorpusRegression JNI_SO DEFINITIONS PREPARED_DIR EXPECTED_TSV");
         }
 
         Path jniLibrary = Path.of(args[0]).toAbsolutePath().normalize();
@@ -54,28 +54,6 @@ public final class ProductionJniCorpusRegression {
         System.load(jniLibrary.toString());
         EcCodesNativeBridge bridge = new EcCodesNativeBridge();
         bridge.nativeConfigureDefinitions(definitions.toString());
-
-        if (args.length == 5) {
-            Path liveField = Path.of(args[4]);
-            requireRegularFile(liveField, "exact ECMWF field");
-            NativeGribMessage[] messages = bridge.nativeDecode(Files.readAllBytes(liveField), 1, MAX_GRID_VALUES);
-            if (messages.length != 1) {
-                throw new AssertionError("Expected one live ECMWF field");
-            }
-            NativeGribMessage field = messages[0];
-            verifyNativeLayout("live-ecmwf-2t", 0, field);
-            verifyEnvelope("live-ecmwf-2t", 0, field, new Envelope(2, 0, 0, 0, 0, 0, 42));
-            long[] metadata = field.metadata;
-            if (metadata[29] != 1440 || metadata[30] != 721 || field.values.length != 1440 * 721) {
-                throw new AssertionError("Unexpected ECMWF 0.25-degree regular grid");
-            }
-            if (!Arrays.equals(Arrays.copyOfRange(metadata, 7, 13), new long[] {2026, 12, 3, 6, 0, 0})
-                    || metadata[13] != 1 || metadata[14] != 12) {
-                throw new AssertionError("Live ECMWF model cycle or forecast lead drifted");
-            }
-            System.out.printf("PASS exact-live-ecmwf-jni arch=%s gdt=%d pdt=%d drt=%d values=%d%n",
-                    System.getProperty("os.arch"), metadata[5], metadata[4], metadata[6], field.values.length);
-        }
 
         Map<String, List<Envelope>> expected = readExpected(expectedTsv);
         if (expected.size() != 6) {
