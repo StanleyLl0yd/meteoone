@@ -1,10 +1,9 @@
-name: One-time ECMWF native ARM64 Android replay
+name: One-time ECMWF native ARM64 Android live HTTPS
 on:
   push:
     branches: [probe/ecmwf-native-android-20261204]
     paths:
       - .github/workflows/one-time-ecmwf-native-android-20261204.yml
-      - research/grib_decoder_candidates/capture_ecmwf_android_probe.py
       - research/grib_decoder_candidates/one_time_ecmwf_android_probe.sh
       - forecast/data/src/androidTest/**
       - forecast/data/build.gradle.kts
@@ -32,14 +31,13 @@ jobs:
           cache-provider: basic
           cache-read-only: true
           validate-wrappers: true
-      - name: Capture the fixed public replay and assemble the test-only APK
+      - name: Assemble the live HTTPS test-only APK
         run: |
           set -euo pipefail
           python3 scripts/verify_ci_supply_chain.py
           python3 scripts/verify_forecast_data_native_bundle.py
           android sdk install platforms/android-37.1 build-tools/37.0.0
           bash -n research/grib_decoder_candidates/one_time_ecmwf_android_probe.sh
-          python3 research/grib_decoder_candidates/capture_ecmwf_android_probe.py
           ./gradlew --no-daemon --stacktrace :forecast:data:assembleDebugAndroidTest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -47,9 +45,6 @@ jobs:
           path: forecast/data/build/outputs/apk/androidTest/debug/*.apk
           if-no-files-found: error
           retention-days: 1
-      - name: Remove captured fixtures from the workspace
-        if: always()
-        run: rm -rf forecast/data/src/androidTest/assets/ecmwf_probe
   native-android:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -70,5 +65,5 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends adb
-      - name: Run APK on native ARM64 Android with network isolated
+      - name: Run live ECMWF HTTPS on native ARM64 Android
         run: bash research/grib_decoder_candidates/one_time_ecmwf_android_probe.sh

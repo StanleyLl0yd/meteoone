@@ -29,7 +29,7 @@ if ! grep -qw binder /proc/filesystems; then
 fi
 docker pull --platform linux/arm64 "$android_image"
 test "$(docker image inspect --format '{{.Architecture}}' "$android_image")" = arm64
-docker run --detach --rm --privileged --network none --name "$container" \
+docker run --detach --rm --privileged --network bridge --name "$container" \
   "$android_image" androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
 
 adb_server() {
@@ -84,8 +84,9 @@ grep -E 'primaryCpuAbi=arm64-v8a' "$RUNNER_TEMP/ecmwf-package.txt"
 instrument_status=0
 device shell am instrument -w -r "$pkg/com.sl.meteoone.forecast.data.execution.EcmwfProbeInstrumentation" \
   | tr -d '\r' | tee "$RUNNER_TEMP/ecmwf-instrument.txt" || instrument_status=$?
-device logcat -b main -d -t 2000 -v brief 'MeteoOneEcmwfProbe:I' '*:S'
-device logcat -b crash -d -t 120 -v brief
+if (( instrument_status != 0 )) || ! grep -Fxq 'INSTRUMENTATION_CODE: -1' "$RUNNER_TEMP/ecmwf-instrument.txt"; then
+  device shell dumpsys connectivity | head -n 40 || true
+fi
 test "$instrument_status" -eq 0
-grep -F 'ECMWF_ANDROID_JNI=PASS nativeDecodes=1 transport=recorded-live-http' "$RUNNER_TEMP/ecmwf-instrument.txt"
+grep -F 'ECMWF_ANDROID_JNI=PASS nativeDecodes=1 transport=live-https' "$RUNNER_TEMP/ecmwf-instrument.txt"
 grep -Fx 'INSTRUMENTATION_CODE: -1' "$RUNNER_TEMP/ecmwf-instrument.txt"
