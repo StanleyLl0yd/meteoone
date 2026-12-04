@@ -1,0 +1,53 @@
+name: One-time ECMWF ARM64 host JNI control
+on:
+  push:
+    branches: [probe/ecmwf-arm64-host-20261204]
+    paths:
+      - .github/workflows/one-time-ecmwf-arm64-host-20261204.yml
+      - research/grib_decoder_candidates/capture_ecmwf_android_probe.py
+      - research/grib_decoder_candidates/run_production_jni_corpus_regression.sh
+      - research/grib_decoder_candidates/production_jni/ProductionJniCorpusRegression.java
+permissions: {}
+jobs:
+  arm64-jni:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+      - name: Identify native host capabilities and capture exact public field
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          printf 'ARM64_HOST kernel=%s page_size=%s\n' "$(uname -r)" "$(getconf PAGESIZE)"
+          if [[ -c /dev/kvm ]]; then echo 'ARM64_HOST kvm=yes'; else echo 'ARM64_HOST kvm=no'; fi
+          if grep -qw binder /proc/filesystems || modinfo binder_linux >/dev/null 2>&1; then
+            echo 'ARM64_HOST binder=yes'
+          else
+            echo 'ARM64_HOST binder=no'
+          fi
+          python3 scripts/verify_ci_supply_chain.py
+          python3 scripts/verify_forecast_data_native_bundle.py
+          python3 research/grib_decoder_candidates/capture_ecmwf_android_probe.py
+      - name: Run existing production JNI corpus and the exact ECMWF sample
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVIDENCE_DIR: research-output/ecmwf-live-arm64
+          ECMWF_EXACT_CAPTURE: research-output/ecmwf-live-arm64/field
+        run: |
+          set -euo pipefail
+          bash -n research/grib_decoder_candidates/run_production_jni_corpus_regression.sh
+          bash research/grib_decoder_candidates/run_production_jni_corpus_regression.sh
+          grep -F 'PASS exact-live-ecmwf-jni arch=aarch64 gdt=0 pdt=0 drt=42 values=1038240' \
+            "$EVIDENCE_DIR/production-jni-corpus-regression.txt"
