@@ -36,14 +36,14 @@ MeteoOne 1.0 targets:
 - All new version names and tags use numeric `major.minor.patch` only, without suffixes.
 - Android package: `com.sl.meteoone`.
 - Testing-phase releases (0.x.y) are GitHub-only and flagged as GitHub prereleases via channel metadata, not version suffixes.
-- Current signed Android-only maintenance test: `0.4.0` (`versionCode = 5`) after its release workflow succeeds.
+- Current published signed Android-only maintenance prerelease: [`0.4.2`](https://github.com/StanleyLl0yd/meteoone/releases/tag/v0.4.2) (`versionCode = 7`), published 2026-12-03. Post-release source fixes require a separately authorized numbered release.
 - Historical tagged releases remain immutable to preserve binary provenance and the Android upgrade path.
 - Stable store distribution begins only at the explicitly selected M7 release (RuStore first, Google Play later).
 - Every selected release publishes a signed APK and signed AAB from the same reviewed source SHA.
 
 ## Status
 
-M1 Forecast Core, M2 Offline-first Data Layer, M3 Product UI, and M4 Verification Engine are complete. The M5 server backend was cancelled by explicit product decision. MeteoOne is self-contained on Android: there is no proprietary MeteoOne server, backend URL, or dependency on MeteoOne cloud services. The most recent published test build before numeric-only naming was signed from canonical commit `0d7c17ae36f6c3e379df3a65347f8374d6dbfeaa`; `0.4.0` becomes current only after its own signed GitHub release is published. On 2026-10-09, the product owner reported passing device checklist scenarios 1-11; extended 1-2 day observation remains pending. These UI tests are not independent on-device proof of internal M4/GHCNh or native GRIB execution. Production refresh now composes local verification evidence and may use guarded dynamic model-family weights only when the documented evidence, provenance, recency, materiality, and stability gates pass; otherwise fusion deterministically retains the equal-weight baseline.
+M1 Forecast Core, M2 Offline-first Data Layer, M3 Product UI, and M4 Verification Engine are complete. The M5 server backend was cancelled by explicit product decision. MeteoOne is self-contained on Android: there is no proprietary MeteoOne server, backend URL, or dependency on MeteoOne cloud services. Physical-device official-source, GHCNh and M4 evidence remains open in [#303](https://github.com/StanleyLl0yd/meteoone/issues/303). The published diagnostic prerelease is not changed by subsequent source fixes. Successful UI tests, live public-source JVM probes and host/emulator tests do not establish physical ARM64 acceptance. M6 has not started. Production refresh now composes local verification evidence and may use guarded dynamic model-family weights only when the documented evidence, provenance, recency, materiality, and stability gates pass; otherwise fusion deterministically retains the equal-weight baseline.
 
 See:
 
@@ -53,6 +53,7 @@ See:
 - [docs/release/SIGNING.md](docs/release/SIGNING.md) for signing and integrity controls;
 - [docs/release/M3_EXIT_REVIEW.md](docs/release/M3_EXIT_REVIEW.md) for the Product UI exit and pre-beta readiness review;
 - [docs/release/M4_EXIT_REVIEW.md](docs/release/M4_EXIT_REVIEW.md) for the Verification Engine exit review and production evidence-safety gate;
+- [docs/verification/M4_DEVICE_DIAGNOSTICS.md](docs/verification/M4_DEVICE_DIAGNOSTICS.md) for the open physical-device evidence gate;
 - [docs/architecture/README.md](docs/architecture/README.md) for architecture;
 - [docs/architecture/ANDROID_ONLY_DECISION.md](docs/architecture/ANDROID_ONLY_DECISION.md) for the Android-only architecture decision;
 - [docs/branding/BRAND_GUIDE.md](docs/branding/BRAND_GUIDE.md) for brand identity and voice;
