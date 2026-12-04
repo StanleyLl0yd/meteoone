@@ -5,6 +5,7 @@ import android.app.Instrumentation
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
+import android.util.Log
 import com.sl.meteoone.core.model.ForecastCoordinate
 import com.sl.meteoone.core.model.ForecastLocation
 import com.sl.meteoone.core.model.ForecastProvider
@@ -16,6 +17,8 @@ import com.sl.meteoone.core.network.BoundedHttpsTransport
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailure
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticProbe
 import java.time.Instant
+
+private const val PROBE_TAG = "MeteoOneEcmwfProbe"
 
 class EcmwfProbeInstrumentation : Instrumentation() {
     override fun onCreate(arguments: Bundle?) {
@@ -32,6 +35,7 @@ class EcmwfProbeInstrumentation : Instrumentation() {
             override fun nativeDecodeSucceeded(provider: ForecastProvider) {
                 check(provider == ForecastProvider.ECMWF_OPEN_DATA)
                 nativeDecodes++
+                Log.i(PROBE_TAG, "native decode returned")
             }
             override fun sourceFailure(
                 provider: ForecastProvider,
@@ -42,6 +46,7 @@ class EcmwfProbeInstrumentation : Instrumentation() {
             }
         }
         try {
+            Log.i(PROBE_TAG, "instrumentation started")
             check(Build.VERSION.SDK_INT == 30)
             check(Process.is64Bit())
             check("arm64-v8a" in Build.SUPPORTED_ABIS)
@@ -60,6 +65,7 @@ class EcmwfProbeInstrumentation : Instrumentation() {
             val field = assets.open("ecmwf_probe/field").use { it.readBytes() }
             val contentRange = assets.open("ecmwf_probe/content-range").bufferedReader().use { it.readText().trim() }
             val range = assets.open("ecmwf_probe/range").bufferedReader().use { it.readText().trim() }
+            Log.i(PROBE_TAG, "replay fixtures read")
             var calls = 0
             val replay = BoundedHttpsTransport { request ->
                 object : BoundedHttpsCall {
@@ -79,16 +85,19 @@ class EcmwfProbeInstrumentation : Instrumentation() {
                             else -> error("Unexpected extra request")
                         }
                         check(response.body.size.toLong() <= request.maxResponseBytes)
+                        Log.i(PROBE_TAG, "serving validated replay response $calls")
                         return BoundedHttpsResult.Success(response)
                     }
                     override fun cancel() = Unit
                 }
             }
+            Log.i(PROBE_TAG, "entering production executor")
             val forecast = productionForecastSourceExecutor(
                 targetContext,
                 replay,
                 probe,
             ).ecmwf(modelRun, 12, coordinate, location, generatedAt)
+            Log.i(PROBE_TAG, "production executor returned")
             check(forecast.origin.provider == ForecastProvider.ECMWF_OPEN_DATA)
             check(forecast.origin.modelFamily == ModelFamily.ECMWF_IFS)
             check(forecast.origin.modelRun == modelRun)

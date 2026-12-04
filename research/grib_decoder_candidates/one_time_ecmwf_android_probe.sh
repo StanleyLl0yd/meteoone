@@ -30,6 +30,11 @@ pkg="$("$aapt" dump badging "$apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p
 adb install -t --abi arm64-v8a "$apk"
 adb shell dumpsys package "$pkg" | tr -d '\r' > "$RUNNER_TEMP/ecmwf-package.txt"
 grep -E 'primaryCpuAbi=arm64-v8a' "$RUNNER_TEMP/ecmwf-package.txt"
-adb shell am instrument -w -r "$pkg/com.sl.meteoone.forecast.data.execution.EcmwfProbeInstrumentation" | tr -d '\r' | tee "$RUNNER_TEMP/ecmwf-instrument.txt"
+adb logcat -b crash -c
+instrument_status=0
+adb shell am instrument -w -r "$pkg/com.sl.meteoone.forecast.data.execution.EcmwfProbeInstrumentation" | tr -d '\r' | tee "$RUNNER_TEMP/ecmwf-instrument.txt" || instrument_status=$?
+adb logcat -b main -d -t 2000 -v brief 'MeteoOneEcmwfProbe:I' '*:S'
+adb logcat -b crash -d -t 120 -v brief
+test "$instrument_status" -eq 0
 grep -F 'ECMWF_ANDROID_JNI=PASS nativeDecodes=1 transport=recorded-live-http' "$RUNNER_TEMP/ecmwf-instrument.txt"
 grep -Fx 'INSTRUMENTATION_CODE: -1' "$RUNNER_TEMP/ecmwf-instrument.txt"
