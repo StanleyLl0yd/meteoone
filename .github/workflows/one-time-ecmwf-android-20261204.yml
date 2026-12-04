@@ -51,8 +51,8 @@ jobs:
       - name: Exercise packaged ARM64 libraries through Android native translation
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          api-level: 33
+          api-level: 30
           target: google_apis_playstore
           arch: x86_64
-          avd-name: meteoone-ecmwf-jni-api33-play
+          avd-name: meteoone-ecmwf-jni-api30-play
           script: bash research/grib_decoder_candidates/one_time_ecmwf_android_probe.sh

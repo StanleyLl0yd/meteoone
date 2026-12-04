@@ -1,12 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-adb wait-for-device
-sdk="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
-abis="$(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
-bridge="$(adb shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')"
-printf 'ECMWF_RUNTIME sdk=%s abis=%s native_bridge=%s kernel=%s\n' "$sdk" "$abis" "$bridge" "$(adb shell uname -m | tr -d '\r')"
-test "$sdk" = 33
-[[ ",$abis," == *,arm64-v8a,* ]]
 mapfile -t apks < <(find forecast/data/build/outputs/apk/androidTest/debug -type f -name '*.apk')
 test "${#apks[@]}" -eq 1
 apk="${apks[0]}"
@@ -24,6 +17,13 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
         assert len(data) == v["bytes"] and hashlib.sha256(data).hexdigest() == v["sha256"], p
     print("ECMWF_APK exact vendored ARM64 libraries and definitions verified")
 PY
+adb wait-for-device
+sdk="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
+abis="$(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
+bridge="$(adb shell getprop ro.dalvik.vm.native.bridge | tr -d '\r')"
+printf 'ECMWF_RUNTIME sdk=%s abis=%s native_bridge=%s kernel=%s\n' "$sdk" "$abis" "$bridge" "$(adb shell uname -m | tr -d '\r')"
+test "$sdk" = 30
+[[ ",$abis," == *,arm64-v8a,* ]]
 aapt="$ANDROID_HOME/build-tools/37.0.0/aapt"
 pkg="$("$aapt" dump badging "$apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
 [[ "$pkg" =~ ^[a-zA-Z0-9_.]+$ ]]

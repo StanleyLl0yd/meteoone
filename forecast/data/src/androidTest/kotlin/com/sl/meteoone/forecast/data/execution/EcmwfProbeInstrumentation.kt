@@ -39,7 +39,7 @@ class EcmwfProbeInstrumentation : Instrumentation() {
             }
         }
         try {
-            check(Build.VERSION.SDK_INT == 33)
+            check(Build.VERSION.SDK_INT == 30)
             check(Process.is64Bit())
             check("arm64-v8a" in Build.SUPPORTED_ABIS)
             val modelRun = Instant.parse("2026-12-03T06:00:00Z")
