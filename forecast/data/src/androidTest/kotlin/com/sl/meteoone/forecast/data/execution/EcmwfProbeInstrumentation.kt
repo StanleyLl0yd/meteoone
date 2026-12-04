@@ -9,7 +9,10 @@ import com.sl.meteoone.core.model.ForecastCoordinate
 import com.sl.meteoone.core.model.ForecastLocation
 import com.sl.meteoone.core.model.ForecastProvider
 import com.sl.meteoone.core.model.ModelFamily
-import com.sl.meteoone.core.network.DefaultBoundedHttpsTransport
+import com.sl.meteoone.core.network.BoundedHttpsCall
+import com.sl.meteoone.core.network.BoundedHttpsResponse
+import com.sl.meteoone.core.network.BoundedHttpsResult
+import com.sl.meteoone.core.network.BoundedHttpsTransport
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailure
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticProbe
 import java.time.Instant
@@ -51,9 +54,39 @@ class EcmwfProbeInstrumentation : Instrumentation() {
                 elevationMeters = null,
                 timeZoneId = "UTC",
             )
+            val prefix = "https://data.ecmwf.int/forecasts/20261203/06z/ifs/0p25/oper/20261203060000-12h-oper-fc"
+            val assets = context.assets
+            val index = assets.open("ecmwf_probe/index").use { it.readBytes() }
+            val field = assets.open("ecmwf_probe/field").use { it.readBytes() }
+            val contentRange = assets.open("ecmwf_probe/content-range").bufferedReader().use { it.readText().trim() }
+            val range = assets.open("ecmwf_probe/range").bufferedReader().use { it.readText().trim() }
+            var calls = 0
+            val replay = BoundedHttpsTransport { request ->
+                object : BoundedHttpsCall {
+                    override fun execute(): BoundedHttpsResult {
+                        calls++
+                        val response = when (calls) {
+                            1 -> {
+                                check(request.uri.toString() == "$prefix.index" && request.headers.isEmpty())
+                                BoundedHttpsResponse(200, emptyMap(), index)
+                            }
+                            2 -> {
+                                check(request.uri.toString() == "$prefix.grib2")
+                                check(request.headers == mapOf("Range" to range, "Accept-Encoding" to "identity"))
+                                check(request.maxResponseBytes == field.size.toLong())
+                                BoundedHttpsResponse(206, mapOf("Content-Range" to listOf(contentRange)), field)
+                            }
+                            else -> error("Unexpected extra request")
+                        }
+                        check(response.body.size.toLong() <= request.maxResponseBytes)
+                        return BoundedHttpsResult.Success(response)
+                    }
+                    override fun cancel() = Unit
+                }
+            }
             val forecast = productionForecastSourceExecutor(
                 targetContext,
-                DefaultBoundedHttpsTransport(),
+                replay,
                 probe,
             ).ecmwf(modelRun, 12, coordinate, location, generatedAt)
             check(forecast.origin.provider == ForecastProvider.ECMWF_OPEN_DATA)
@@ -62,8 +95,8 @@ class EcmwfProbeInstrumentation : Instrumentation() {
             val hour = forecast.hourly.single()
             check(hour.time == modelRun.plusSeconds(12 * 3600L))
             check(hour.temperatureC?.isFinite() == true)
-            check(nativeDecodes == 1 && failures.isEmpty())
-            evidence.putString("evidence", "ECMWF_ANDROID_JNI=PASS nativeDecodes=$nativeDecodes temperatureC=${hour.temperatureC} api=${Build.VERSION.SDK_INT} abis=${Build.SUPPORTED_ABIS.joinToString(",")}")
+            check(nativeDecodes == 1 && failures.isEmpty() && calls == 2)
+            evidence.putString("evidence", "ECMWF_ANDROID_JNI=PASS nativeDecodes=$nativeDecodes transport=recorded-live-http temperatureC=${hour.temperatureC} api=${Build.VERSION.SDK_INT} abis=${Build.SUPPORTED_ABIS.joinToString(",")}")
             finish(Activity.RESULT_OK, evidence)
         } catch (error: Throwable) {
             evidence.putString("evidence", "ECMWF_ANDROID_JNI=FAIL nativeDecodes=$nativeDecodes failures=$failures error=${error.javaClass.name} ${error.message?.take(500)}")

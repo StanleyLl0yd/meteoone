@@ -6,6 +6,7 @@ on:
       - .github/workflows/one-time-ecmwf-android-20261204.yml
       - forecast/data/src/androidTest/**
       - forecast/data/build.gradle.kts
+      - research/grib_decoder_candidates/capture_ecmwf_android_probe.py
       - research/grib_decoder_candidates/one_time_ecmwf_android_probe.sh
 permissions: {}
 jobs:
@@ -37,6 +38,7 @@ jobs:
           python3 scripts/verify_forecast_data_native_bundle.py
           android sdk install platforms/android-37.1 build-tools/37.0.0
           bash -n research/grib_decoder_candidates/one_time_ecmwf_android_probe.sh
+          python3 research/grib_decoder_candidates/capture_ecmwf_android_probe.py
           ./gradlew --no-daemon --stacktrace :forecast:data:assembleDebugAndroidTest
       - name: Enable KVM
         run: |
