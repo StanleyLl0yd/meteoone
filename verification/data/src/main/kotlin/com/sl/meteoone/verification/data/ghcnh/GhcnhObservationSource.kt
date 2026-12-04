@@ -1,6 +1,7 @@
 package com.sl.meteoone.verification.data.ghcnh
 
 import com.sl.meteoone.core.network.BoundedHttpsRequest
+import com.sl.meteoone.core.network.BoundedHttpsFailureReason
 import com.sl.meteoone.core.network.BoundedHttpsResult
 import com.sl.meteoone.core.network.BoundedHttpsTransport
 import com.sl.meteoone.core.network.DefaultBoundedHttpsTransport
@@ -43,7 +44,7 @@ class GhcnhObservationSource internal constructor(
             val raw = ArrayList<GhcnhRawObservation>()
             var parsedYear = false
             years.forEach { year ->
-                fetchYear(candidate.station.stationId, year)?.let {
+                fetchYear(candidate.station.stationId, year, startInclusive, endExclusive)?.let {
                     parsedYear = true
                     raw.addAll(it)
                 }
@@ -72,6 +73,8 @@ class GhcnhObservationSource internal constructor(
     private fun fetchYear(
         stationId: String,
         year: Int,
+        startInclusive: Instant,
+        endExclusive: Instant,
     ): List<GhcnhRawObservation>? {
         val request = GhcnhObservationRequestPlanner.plan(stationId, year)
         val response = when (
@@ -83,6 +86,11 @@ class GhcnhObservationSource internal constructor(
             ).execute()
         ) {
             is BoundedHttpsResult.Failure -> {
+                if (result.reason == BoundedHttpsFailureReason.RESPONSE_TOO_LARGE) {
+                    return parseYear(stationId, year, startInclusive, endExclusive) {
+                        GhcnhRangeReader(transport).lines(request)
+                    }
+                }
                 onIssue(result.toGhcnhIssue(GhcnhDiagnosticStage.YEAR_DOWNLOAD))
                 return null
             }
@@ -93,19 +101,33 @@ class GhcnhObservationSource internal constructor(
             return null
         }
 
-        return try {
-            GhcnhObservationParser.parse(
-                content = decodeStrictUtf8(response.body),
-                expectedStationId = stationId,
-                expectedYear = year,
-            )
-        } catch (_: IllegalArgumentException) {
-            onIssue(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.YEAR_PARSE, GhcnhDiagnosticReason.INVALID_DATA))
-            null
-        } catch (_: CharacterCodingException) {
-            onIssue(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.YEAR_PARSE, GhcnhDiagnosticReason.INVALID_DATA))
-            null
+        return parseYear(stationId, year, startInclusive, endExclusive) {
+            decodeObservationUtf8(response.body).lineSequence()
         }
+    }
+
+    private fun parseYear(
+        stationId: String,
+        year: Int,
+        startInclusive: Instant,
+        endExclusive: Instant,
+        lines: () -> Sequence<String>,
+    ): List<GhcnhRawObservation>? = try {
+        GhcnhObservationParser.parseLines(
+            lines = lines(),
+            expectedStationId = stationId,
+            expectedYear = year,
+            retain = { !it.isBefore(startInclusive) && it.isBefore(endExclusive) },
+        )
+    } catch (failure: GhcnhRangeFailure) {
+        onIssue(failure.issue)
+        null
+    } catch (_: IllegalArgumentException) {
+        onIssue(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.YEAR_PARSE, GhcnhDiagnosticReason.INVALID_DATA))
+        null
+    } catch (_: CharacterCodingException) {
+        onIssue(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.YEAR_PARSE, GhcnhDiagnosticReason.INVALID_DATA))
+        null
     }
 
     companion object {
@@ -126,11 +148,10 @@ private fun requestedYears(
     return first..last
 }
 
-private fun decodeStrictUtf8(bytes: ByteArray): String =
+internal fun decodeObservationUtf8(bytes: ByteArray): String =
     StandardCharsets.UTF_8
         .newDecoder()
         .onMalformedInput(CodingErrorAction.REPORT)
         .onUnmappableCharacter(CodingErrorAction.REPORT)
         .decode(ByteBuffer.wrap(bytes))
         .toString()
-        .removePrefix("\uFEFF")

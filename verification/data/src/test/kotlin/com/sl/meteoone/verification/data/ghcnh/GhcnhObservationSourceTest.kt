@@ -164,6 +164,70 @@ class GhcnhObservationSourceTest {
     }
 
     @Test
+    fun oversizedYearFallsBackToStableRangesAndRetainsOnlyRequestedWindow() {
+        val station = "RSM00026063"
+        val first = fixture(station, "2026-09-20T12:00:00Z", "11.2", "5")
+        val outside = fixture(station, "2026-09-21T12:00:00Z", "9.0", "5").substringAfter('\n')
+        val bytes = "$first\n$outside".encodeToByteArray()
+        val issues = mutableListOf<GhcnhDiagnosticIssue>()
+        val transport = RecordingTransport { request ->
+            if ("Range" !in request.headers) {
+                BoundedHttpsResult.Failure(com.sl.meteoone.core.network.BoundedHttpsFailureReason.RESPONSE_TOO_LARGE)
+            } else {
+                BoundedHttpsResult.Success(BoundedHttpsResponse(
+                    206,
+                    mapOf("Content-Range" to listOf("bytes 0-${bytes.lastIndex}/${bytes.size}"),
+                        "ETag" to listOf("\"stable\"")),
+                    bytes,
+                ))
+            }
+        }
+        val result = GhcnhObservationSource(transport, issues::add).observations(
+            listOf(candidate(station, 1.0)),
+            Instant.parse("2026-09-20T00:00:00Z"),
+            Instant.parse("2026-09-21T00:00:00Z"),
+        )
+        val available = assertIs<GhcnhObservationsResult.Available>(result)
+        assertEquals(11.2, available.series.surfaceObservations.single().temperatureC)
+        assertEquals(1, available.series.evidence.size)
+        assertTrue(issues.isEmpty())
+        assertEquals(2, transport.requests.size)
+    }
+
+    @Test
+    fun lateRangeFailureDiscardsAlreadyParsedRows() {
+        val station = "RSM00026063"
+        val chunkSize = 4 * 1024 * 1024
+        val fixture = fixture(station, "2026-09-20T12:00:00Z", "11.2", "5").encodeToByteArray()
+        val firstChunk = ByteArray(chunkSize) { 32 }.apply {
+            fixture.copyInto(this)
+            this[fixture.size] = 10
+            for (index in 32_767 until size step 32_768) this[index] = 10
+        }
+        val issues = mutableListOf<GhcnhDiagnosticIssue>()
+        val transport = RecordingTransport { request ->
+            when (request.headers["Range"]) {
+                null -> BoundedHttpsResult.Failure(com.sl.meteoone.core.network.BoundedHttpsFailureReason.RESPONSE_TOO_LARGE)
+                "bytes=0-${chunkSize - 1}" -> BoundedHttpsResult.Success(BoundedHttpsResponse(
+                    206,
+                    mapOf("Content-Range" to listOf("bytes 0-${chunkSize - 1}/${chunkSize + 1}"),
+                        "ETag" to listOf("\"stable\"")),
+                    firstChunk,
+                ))
+                else -> success("", 412)
+            }
+        }
+        assertEquals(GhcnhObservationsResult.Unavailable, GhcnhObservationSource(transport, issues::add).observations(
+            listOf(candidate(station, 1.0)),
+            Instant.parse("2026-09-20T00:00:00Z"),
+            Instant.parse("2026-09-21T00:00:00Z"),
+        ))
+        assertEquals(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.YEAR_DOWNLOAD, GhcnhDiagnosticReason.HTTP_STATUS, 412),
+            issues.single())
+        assertEquals("\"stable\"", transport.requests.last().headers["If-Match"])
+    }
+
+    @Test
     fun candidateAndRetentionBudgetsAreHardBounded() {
         val source = GhcnhObservationSource(
             RecordingTransport { success("not used", 500) },

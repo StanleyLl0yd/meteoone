@@ -7,6 +7,11 @@ import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
+internal const val GHCNH_MAX_PSV_LINE_BYTES = 64 * 1024
+private const val MAX_PSV_PHYSICAL_LINES = 100_001
+private const val MAX_PSV_DATA_ROWS = 100_000
+private const val MAX_RETAINED_PSV_ROWS = 32_768
+
 internal object GhcnhObservationParser {
     private const val MISSING_ELEVATION = -999.9
 
@@ -14,6 +19,14 @@ internal object GhcnhObservationParser {
         content: String,
         expectedStationId: String,
         expectedYear: Int,
+    ): List<GhcnhRawObservation> =
+        parseLines(content.lineSequence(), expectedStationId, expectedYear)
+
+    fun parseLines(
+        lines: Sequence<String>,
+        expectedStationId: String,
+        expectedYear: Int,
+        retain: (Instant) -> Boolean = { true },
     ): List<GhcnhRawObservation> {
         require(expectedStationId.matches(Regex("^[A-Z0-9]{11}$"))) {
             "Expected GHCNh station id is invalid"
@@ -22,28 +35,37 @@ internal object GhcnhObservationParser {
             "Expected GHCNh observation year is out of bounds"
         }
 
-        val lines = content.lineSequence()
-            .map { it.removeSuffix("\r") }
+        val nonBlankLines = lines
+            .mapIndexed { index, it ->
+                require(index < MAX_PSV_PHYSICAL_LINES) { "GHCNh PSV physical line count exceeds parser bound" }
+                require(it.length <= GHCNH_MAX_PSV_LINE_BYTES) { "GHCNh PSV line exceeds parser bound" }
+                it.removeSuffix("\r")
+            }
             .filter { it.isNotBlank() }
             .iterator()
-        require(lines.hasNext()) { "GHCNh PSV must contain a header" }
+        require(nonBlankLines.hasNext()) { "GHCNh PSV must contain a header" }
 
-        val schema = HeaderSchema(lines.next().removePrefix("\uFEFF"))
+        val schema = HeaderSchema(nonBlankLines.next().removePrefix("\uFEFF"))
         val observations = ArrayList<GhcnhRawObservation>()
         var dataLineNumber = 1
-        while (lines.hasNext()) {
+        while (nonBlankLines.hasNext()) {
             dataLineNumber += 1
-            val row = splitPsv(lines.next())
+            require(dataLineNumber <= MAX_PSV_DATA_ROWS + 1) { "GHCNh PSV row count exceeds parser bound" }
+            val row = splitPsv(nonBlankLines.next())
             require(row.size == schema.size) {
                 "GHCNh PSV line $dataLineNumber has ${row.size} columns; expected ${schema.size}"
             }
-            observations += parseRow(
+            val observation = parseRow(
                 schema = schema,
                 row = row,
                 lineNumber = dataLineNumber,
                 expectedStationId = expectedStationId,
                 expectedYear = expectedYear,
             )
+            if (retain(observation.observedAt)) {
+                require(observations.size < MAX_RETAINED_PSV_ROWS) { "GHCNh retained row count exceeds parser bound" }
+                observations += observation
+            }
         }
         return observations
     }
@@ -113,6 +135,7 @@ internal object GhcnhObservationParser {
 private class HeaderSchema(headerLine: String) {
     private val headers = splitPsv(headerLine)
     private val indexes: Map<String, Int>
+    private val variableColumns: Map<GhcnhVariable, VariableColumns>
 
     val size: Int
         get() = headers.size
@@ -130,6 +153,24 @@ private class HeaderSchema(headerLine: String) {
             }
         }
         indexes = mapped
+        variableColumns = buildMap {
+            GhcnhVariable.entries.forEach { variable ->
+                val valueIndex = indexOf(variable.header) ?: return@forEach
+                val attributeIndexes = listOf(
+                    "measurement_code",
+                    "quality_code",
+                    "report_type",
+                    "source_code",
+                    "source_station_id",
+                ).map { suffix ->
+                    val name = "${variable.header}_$suffix"
+                    indexOf(name) ?: throw IllegalArgumentException(
+                        "GHCNh PSV variable ${variable.header} is missing attribute column $name",
+                    )
+                }
+                put(variable, VariableColumns(valueIndex, attributeIndexes))
+            }
+        }
 
         require(indexOf("station_id", "station") != null) {
             "GHCNh PSV is missing Station_ID/STATION"
@@ -197,22 +238,8 @@ private class HeaderSchema(headerLine: String) {
         lineNumber: Int,
         variable: GhcnhVariable,
     ): GhcnhValueEvidence? {
-        val valueIndex = indexOf(variable.header) ?: return null
-        val attributeNames = listOf(
-            "${variable.header}_measurement_code",
-            "${variable.header}_quality_code",
-            "${variable.header}_report_type",
-            "${variable.header}_source_code",
-            "${variable.header}_source_station_id",
-        )
-        val attributeIndexes = attributeNames.map { name ->
-            indexOf(name)
-                ?: throw IllegalArgumentException(
-                    "GHCNh PSV variable ${variable.header} is missing attribute column $name",
-                )
-        }
-
-        val rawValue = row[valueIndex].trim()
+        val columns = variableColumns[variable] ?: return null
+        val rawValue = row[columns.valueIndex].trim()
         val value = if (rawValue.isEmpty()) {
             null
         } else {
@@ -224,7 +251,7 @@ private class HeaderSchema(headerLine: String) {
         }
 
         fun attribute(position: Int): String? =
-            row[attributeIndexes[position]].trim().ifEmpty { null }
+            row[columns.attributeIndexes[position]].trim().ifEmpty { null }
 
         return GhcnhValueEvidence(
             value = value,
@@ -240,6 +267,8 @@ private class HeaderSchema(headerLine: String) {
 
     private fun indexOf(vararg names: String): Int? =
         names.firstNotNullOfOrNull { name -> indexes[normalizeHeader(name)] }
+
+    private data class VariableColumns(val valueIndex: Int, val attributeIndexes: List<Int>)
 }
 
 private fun normalizeHeader(value: String): String =
