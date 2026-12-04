@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from scripts.verify_release_secret_policy import (
     REQUIRED_IGNORE_PATTERNS,
@@ -41,6 +42,13 @@ class ReleaseSecretPolicyTest(unittest.TestCase):
 
     def test_rejects_tracked_pem_even_when_certificate_might_be_public(self):
         self.assertTrue(is_forbidden_tracked_path("release/uploadcert.pem"))
+
+    def test_allows_only_the_exact_public_ecmwf_ca_pem(self):
+        path = "app/src/main/res/raw/harica_tls_rsa_root_ca_2021.pem"
+        verify_policy(self.gitignore, [path])
+        with patch("scripts.verify_release_secret_policy.Path.read_bytes", return_value=b"changed"):
+            with self.assertRaises(ValueError):
+                verify_policy(self.gitignore, [path])
 
     def test_does_not_reject_fingerprint_documentation(self):
         self.assertFalse(is_forbidden_tracked_path("docs/release/CERTIFICATE_FINGERPRINTS.md"))

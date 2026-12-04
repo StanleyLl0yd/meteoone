@@ -4,10 +4,17 @@
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import subprocess
 from pathlib import Path, PurePosixPath
 
 GITIGNORE = Path(".gitignore")
+
+# Match the entire checked-in public PEM, including anything appended after the certificate.
+VERIFIED_PUBLIC_TLS_CERTIFICATES = {
+    "app/src/main/res/raw/harica_tls_rsa_root_ca_2021.pem":
+        "05e0ebf9643197ccf8036cdd86a2ee14292c2a077dbe06435ed30369b8762564",
+}
 
 REQUIRED_IGNORE_PATTERNS = frozenset(
     {
@@ -77,6 +84,11 @@ def is_forbidden_tracked_path(path: str) -> bool:
     )
 
 
+def is_verified_public_tls_certificate(path: str) -> bool:
+    expected_digest = VERIFIED_PUBLIC_TLS_CERTIFICATES.get(path)
+    return expected_digest is not None and hashlib.sha256(Path(path).read_bytes()).hexdigest() == expected_digest
+
+
 def tracked_files() -> list[str]:
     result = subprocess.run(
         ["git", "ls-files", "-z"],
@@ -97,7 +109,10 @@ def verify_policy(gitignore_text: str, tracked: list[str]) -> None:
             "required release-secret ignore patterns are missing: " + ", ".join(missing)
         )
 
-    forbidden = sorted(path for path in tracked if is_forbidden_tracked_path(path))
+    forbidden = sorted(
+        path for path in tracked
+        if is_forbidden_tracked_path(path) and not is_verified_public_tls_certificate(path)
+    )
     if forbidden:
         raise ValueError(
             "release signing/secret artifacts must not be tracked: " + ", ".join(forbidden)
