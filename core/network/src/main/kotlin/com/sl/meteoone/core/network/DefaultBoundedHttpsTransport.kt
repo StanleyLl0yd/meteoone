@@ -118,10 +118,7 @@ private class OkHttpBoundedCall(
                     ),
                 )
             }
-        } catch (error: IOException) {
-            val causes = generateSequence<Throwable>(error) { it.cause }.take(5)
-                .joinToString(" > ") { "${it.javaClass.simpleName}: ${it.message.orEmpty().take(180)}" }
-            System.err.println("ECMWF_PROBE_IO $causes")
+        } catch (_: IOException) {
             val reason = if (delegate.isCanceled()) {
                 BoundedHttpsFailureReason.CANCELLED
             } else {
