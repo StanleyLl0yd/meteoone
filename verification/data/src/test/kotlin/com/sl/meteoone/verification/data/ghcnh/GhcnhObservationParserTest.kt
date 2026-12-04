@@ -90,6 +90,32 @@ class GhcnhObservationParserTest {
     }
 
     @Test
+    fun rejectsMissingVariableAttributesEvenWithoutDataRows() {
+        val header = fixtureHeader().replace("|temperature_Source_Station_ID", "")
+        assertFailsWith<IllegalArgumentException> {
+            GhcnhObservationParser.parse(header, "RSM00026063", 2026)
+        }
+    }
+
+    @Test
+    fun discardedRowsAreStillValidatedAndBlankLinesAreBounded() {
+        val valid = fixture("RSM00026063", "2026-09-20T12:00:00Z", "11.2", "5")
+        val invalidOutsideWindow = valid.lineSequence().last().replace("11.2", "not-a-number")
+        assertFailsWith<IllegalArgumentException> {
+            GhcnhObservationParser.parseLines(
+                (valid + "\n" + invalidOutsideWindow).lineSequence(), "RSM00026063", 2026,
+                retain = { false },
+            )
+        }
+        assertFailsWith<IllegalArgumentException> {
+            GhcnhObservationParser.parseLines(
+                sequenceOf(fixtureHeader()) + generateSequence { "" }.take(100_001),
+                "RSM00026063", 2026,
+            )
+        }
+    }
+
+    @Test
     fun acceptsDocumentedUtcDateWithoutExplicitOffset() {
         val row = GhcnhObservationParser.parse(
             fixture(
