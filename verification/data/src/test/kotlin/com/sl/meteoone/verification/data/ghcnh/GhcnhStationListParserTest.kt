@@ -126,6 +126,32 @@ class GhcnhStationListParserTest {
     }
 
     @Test
+    fun excludesObservedUnlocatableCurrentRowsWithoutGuessingCoordinatesOrLosingDuplicateChecks() {
+        val invalid = listOf(
+            "RUU71-00102 135.1170   48.8000 -999.9    CHABAROWKA                                   XX",
+            "RUU71-00113 104.3670   52.2830 -999.9    IRKUTSK                                      XX",
+        )
+        val valid = "USW00003812  35.4317  -82.5378  645.6 NC ASHEVILLE AP                           72315 US"
+        val stations = GhcnhStationListParser.parse((invalid + valid).joinToString("\n"))
+        assertEquals(listOf("USW00003812"), stations.map { it.stationId })
+        assertFailsWith<IllegalArgumentException> {
+            GhcnhStationListParser.parse(invalid.joinToString("\n"))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            GhcnhStationListParser.parse((invalid + invalid.first() + valid).joinToString("\n"))
+        }
+        listOf(
+            invalid.first().dropLast(2) + "RU",
+            invalid.first().replace("135.1170", "195.1170"),
+            invalid.first().replace("48.8000", "98.8000"),
+        ).forEach { malformed ->
+            assertFailsWith<IllegalArgumentException> {
+                GhcnhStationListParser.parse("$malformed\n$valid")
+            }
+        }
+    }
+
+    @Test
     fun trailingOptionalMetadataMayBeAbsent() {
         val line = stationLine(
             id = "RSM00026063",

@@ -18,11 +18,14 @@ internal object GhcnhStationListParser {
                 "GHCNh station list line ${zeroBasedLine + 1} is truncated"
             }
 
-            val station = parseLine(line, zeroBasedLine + 1)
-            require(seenIds.add(station.stationId)) {
-                "GHCNh station list contains duplicate station id ${station.stationId}"
+            val stationId = line.field(0, 11)
+            require(GHCNH_STATION_ID.matches(stationId)) {
+                "GHCNh station list line ${zeroBasedLine + 1} has an invalid station id"
             }
-            stations += station
+            require(seenIds.add(stationId)) {
+                "GHCNh station list contains duplicate station id $stationId"
+            }
+            parseLine(line, zeroBasedLine + 1, stationId)?.let(stations::add)
         }
 
         require(stations.isNotEmpty()) { "GHCNh station list must not be empty" }
@@ -32,8 +35,8 @@ internal object GhcnhStationListParser {
     private fun parseLine(
         line: String,
         lineNumber: Int,
-    ): GhcnhStationMetadata {
-        val stationId = line.field(0, 11)
+        stationId: String,
+    ): GhcnhStationMetadata? {
         val latitude = line.requiredFiniteDouble(12, 20, "latitude", lineNumber)
         val longitude = line.requiredFiniteDouble(21, 30, "longitude", lineNumber)
         val elevationRaw = line.requiredFiniteDouble(31, 37, "elevation", lineNumber)
@@ -55,6 +58,13 @@ internal object GhcnhStationListParser {
             )
         }
         val currentLayout = line.length == 88 && COUNTRY_CODE.matches(line.substring(86))
+        // Two public XX records have an impossible latitude and a swap-shaped coordinate pair.
+        // Exclude such unlocatable records; never infer or swap coordinates.
+        if (currentLayout && line.substring(86) == "XX" &&
+            latitude !in -90.0..90.0 && latitude in -180.0..180.0 && longitude in -90.0..90.0
+        ) {
+            return null
+        }
         val wmoId = line.field(80, 85).ifBlank { null }
             ?.takeUnless { currentLayout && it in CURRENT_UNUSABLE_WMO }
         // The current catalog ends with a country code, not an ICAO identifier.
