@@ -31,7 +31,7 @@ The completed M4 slices are:
 
 ## Observation acquisition and matching
 
-- production GHCNh traffic is HTTPS-only to the exact NCEI host/path, with bounded 8 MiB station-list and 32 MiB station/year responses;
+- at the original exit gate, production GHCNh traffic was HTTPS-only to the exact NCEI host/path, with bounded 8 MiB station-list and 32 MiB ordinary station/year responses; post-exit #329/#331 retain those ordinary limits and add the measured compatibility/range handling described in [VERIFICATION_ENGINE.md](../architecture/VERIFICATION_ENGINE.md);
 - the common transport disables redirects, cookies and automatic retry and enforces response-size/content-length invariants;
 - station candidates are ranked only from the privacy-reduced forecast coordinate, with the production 75 km distance and 300 m known-elevation bounds;
 - QC-invalid measurements stay out of canonical truth; equal-quality conflicts become missing;
@@ -100,3 +100,7 @@ Production refresh now reuses ranked persisted GHCNh stations, works from a 30-d
 ## Exit gate
 
 Satisfied by #211: exact head `33eb2b949b91f2e91c9cbc1cb569e2dcc3098d1d` passed CI `35591196897`, Security and Quality `35591196905`, Dependency Review `35591196907`, and Secret Scan `35591196933`; CodeQL `35591196894` skipped under the repository compatibility gate. The squash merge produced exact `main` `5951a9bbdb22ecf9aa130ef5dacd142b47b912c7`, where CI `35591942154`, Security and Quality `35591942151`, and Secret Scan `35591942180` passed and CodeQL `35591942194` followed the expected compatibility skip. #210 closed as completed. No M5 work is part of this exit.
+
+## Post-exit physical evidence gate
+
+The implementation exit does not close [#303](https://github.com/StanleyLl0yd/meteoone/issues/303). Post-0.4.2 source fixes and live JVM evidence are tracked separately in [M4_DEVICE_DIAGNOSTICS.md](../verification/M4_DEVICE_DIAGNOSTICS.md). No prior physical evidence is transferred to a later build. M5 remains cancelled and M6 has not started.

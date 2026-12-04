@@ -5,8 +5,10 @@ provider selection and storage schemas unchanged. No MeteoOne server or telemetr
 
 ## On-device procedure
 
-1. Install a future signed numbered maintenance APK from reviewed source. Verify its
-   checksum and signature. **Release 0.4.0 is immutable and does not contain this UI.**
+1. Install a separately authorized signed numbered maintenance APK from reviewed
+   source. Verify its checksum and signature. Release [0.4.2](https://github.com/StanleyLl0yd/meteoone/releases/tag/v0.4.2)
+   is the published diagnostic baseline, not a build of later fixes. All published
+   releases remain immutable.
 2. On a physical `arm64-v8a` Android device, select a forecast location.
 3. In Settings, tap "Run one diagnostic refresh". This triggers one forecast refresh.
    No diagnostic collection runs when this feature is not explicitly invoked.
@@ -37,5 +39,24 @@ provider selection and storage schemas unchanged. No MeteoOne server or telemetr
   provides policy reason categories. No confidence probability is claimed.
 - A failed/cancelled refresh cannot satisfy the acceptance gate.
 
+## Post-0.4.2 source maintenance
+
+The #303 investigation found independent source compatibility defects after the
+published baseline. #328 selects the shortest explicit NOAA accumulation interval
+without changing amount/interval provenance; #329 bounds oversized GHCNh annual
+PSV retrieval using stable ranges; #330 permits a narrowly bounded operational DWD
+404 fallback without changing M4 exact-run acquisition; #331 handles the measured
+current GHCNh catalog layout and excludes unlocatable records without inventing
+coordinates.
+
+The [2026-12-04 live JVM probe](https://github.com/StanleyLl0yd/meteoone/actions/runs/47284863946)
+processed 38,870 public catalog rows (38,868 locatable, two excluded), selected
+five candidates, recovered after a candidate HTTP 404, and normalized 7,996 raw
+rows and 829 temperature observations in the recent 30-day window. The same run
+completed a 40,362,854-byte annual PSV through ten validated ranges.
+This is public-source production Kotlin evidence, not Android device evidence.
+
 Physical-device execution evidence is mandatory to close #303. Host JNI
-regressions, signed APK integrity and CI remain separate, insufficient evidence.
+regressions, translated emulator runs, signed APK integrity and CI remain separate,
+insufficient evidence. A subsequent signed diagnostic release requires explicit
+owner authorization and fresh exact-source verification.

@@ -10,6 +10,17 @@ DWD ICON forecast fields use the native icosahedral grid (GRIB2 GDT 101). MeteoO
 
 The production loader uses the same bounded M1 transport, DWD bzip2 decompressor and ecCodes JNI session as direct forecast decoding. It validates one GRIB2 message per coordinate field, the native boundary layout, bounded value cardinality, CLAT/CLON signatures (`discipline/category/number` `0/191/1` and `0/191/2`), instantaneous PDT 0, GDT 101, finite geographic coordinates and exact CLAT/CLON cardinality equality. Longitudes are normalized to MeteoOne's `[0, 360)` degrees-east representation only after their source range is validated.
 
+## Operational publication fallback
+
+M1 initially requests the run selected by the common publication guard. A typed
+HTTP 404 permits at most two previous six-hour cycles (12 hours); each attempt
+recomputes the forecast lead for the same valid time and validates the returned
+actual model run and valid time. Any non-404 transport failure, invalid data or
+native failure stops fallback. Field and geometry requests remain bound to the
+same candidate run; an older successful result is never relabeled as the original
+run. This policy does not apply to M4 exact-run acquisition or alter its provenance
+and guarded-weight requirements.
+
 ## In-memory lifecycle
 
 Geometry is deliberately transient M1 state:
