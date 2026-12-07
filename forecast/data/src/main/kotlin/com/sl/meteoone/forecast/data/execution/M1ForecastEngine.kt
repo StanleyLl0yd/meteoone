@@ -10,7 +10,6 @@ import com.sl.meteoone.core.network.BoundedHttpsFailureReason
 import com.sl.meteoone.core.network.BoundedHttpsResult
 import com.sl.meteoone.core.network.BoundedHttpsTransport
 import com.sl.meteoone.core.network.DefaultBoundedHttpsTransport
-import com.sl.meteoone.forecast.data.dwd.BoundedDwdBzip2Decompressor
 import com.sl.meteoone.forecast.data.dwd.DwdIconField
 import com.sl.meteoone.forecast.data.dwd.DwdIconGridGeometryPlanner
 import com.sl.meteoone.forecast.data.dwd.DwdIconRequestPlanner
@@ -88,7 +87,6 @@ internal interface ForecastSourceExecutor {
 internal class ProductionForecastSourceExecutor(
     private val httpAdapter: ForecastHttpAdapter,
     private val gribDecoder: GribFieldDecoder,
-    private val dwdDecompress: (ByteArray) -> ByteArray,
     private val openMeteoMapper: OpenMeteoForecastMapper = OpenMeteoForecastMapper(),
     private val officialMapper: OfficialGribForecastMapper = OfficialGribForecastMapper(),
     private val diagnostics: ForecastDiagnosticProbe = NoOpForecastDiagnosticProbe,
@@ -180,11 +178,8 @@ internal class ProductionForecastSourceExecutor(
         val plan = stage(provider, family, ForecastDiagnosticStage.REQUEST_PLAN) {
             DwdIconRequestPlanner.plan(modelRun, forecastHour, DwdIconField.TEMPERATURE_2M)
         }
-        val compressed = stage(provider, family, ForecastDiagnosticStage.FORECAST_DOWNLOAD) {
+        val payload = stage(provider, family, ForecastDiagnosticStage.FORECAST_DOWNLOAD) {
             httpAdapter.newOrdinaryCall(plan.request).requireBody("DWD ICON field")
-        }
-        val payload = stage(provider, family, ForecastDiagnosticStage.DWD_DECOMPRESSION) {
-            dwdDecompress(compressed)
         }
         val fields = stage(provider, family, ForecastDiagnosticStage.GRIB_DECODE) {
             gribDecoder.decode(
@@ -253,11 +248,9 @@ internal fun productionForecastSourceExecutor(
     diagnostics: ForecastDiagnosticProbe = NoOpForecastDiagnosticProbe,
 ): ForecastSourceExecutor {
     val httpAdapter = ForecastHttpAdapter(transport)
-    val decompressor = BoundedDwdBzip2Decompressor()
     val nativeSession = AndroidEcCodesNativeSession(context.applicationContext)
     val geometryProvider = RunScopedDwdIconGridGeometryProvider(
         httpAdapter = httpAdapter,
-        decompressor = decompressor,
         nativeSession = nativeSession,
     )
     return ProductionForecastSourceExecutor(
@@ -283,7 +276,6 @@ internal fun productionForecastSourceExecutor(
                 )
             },
         ),
-        dwdDecompress = decompressor::decompress,
         diagnostics = diagnostics,
     )
 }

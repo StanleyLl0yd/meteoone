@@ -1,6 +1,5 @@
 package com.sl.meteoone.forecast.data.grib
 
-import com.sl.meteoone.forecast.data.dwd.BoundedDwdBzip2Decompressor
 import com.sl.meteoone.forecast.data.dwd.DwdIconGridGeometryPlan
 import com.sl.meteoone.forecast.data.source.OfficialSourceRequest
 import com.sl.meteoone.forecast.data.transport.ForecastHttpAdapter
@@ -15,12 +14,10 @@ import com.sl.meteoone.forecast.data.transport.requireBody
  */
 internal class RunScopedDwdIconGridGeometryProvider(
     private val httpAdapter: ForecastHttpAdapter,
-    decompressor: BoundedDwdBzip2Decompressor,
     nativeSession: EcCodesNativeSession,
 ) : DwdIconGridGeometryProvider {
     private val loadLock = Any()
     private val decoder = DwdIconGridGeometryDecoder(
-        decompressor = decompressor,
         nativeSession = nativeSession,
     )
 
@@ -37,8 +34,8 @@ internal class RunScopedDwdIconGridGeometryProvider(
             val longitude = load(plan.longitudeRequest, "CLON")
             decoder.decode(
                 plan = plan,
-                compressedLatitude = latitude,
-                compressedLongitude = longitude,
+                latitudePayload = latitude,
+                longitudePayload = longitude,
             ).also { cachedGeometry = it }
         }
     }

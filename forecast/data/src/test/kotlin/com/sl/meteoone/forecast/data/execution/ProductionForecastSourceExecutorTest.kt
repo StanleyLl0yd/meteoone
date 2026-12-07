@@ -133,22 +133,15 @@ class ProductionForecastSourceExecutorTest {
     @Test
     fun executesOneDwdFieldOnlyAndCarriesRunBoundGeometryIntoDecoder() {
         val decoder = RecordingDecoder()
-        val compressed = byteArrayOf(1, 3, 5, 7)
-        val decompressed = byteArrayOf(2, 4, 6, 8)
-        var decompressionCalls = 0
+        val payload = byteArrayOf(71, 82, 73, 66, 0, 0, 0, 2)
         val transport = RecordingTransport { request ->
             assertEquals("opendata.dwd.de", request.uri.host)
-            assertTrue(request.uri.path.contains("/t_2m/"))
-            success(compressed)
+            assertTrue(request.uri.path.contains("/T_2M/"))
+            success(payload)
         }
         val executor = ProductionForecastSourceExecutor(
             httpAdapter = ForecastHttpAdapter(transport),
             gribDecoder = decoder,
-            dwdDecompress = { payload ->
-                decompressionCalls += 1
-                assertContentEquals(compressed, payload)
-                decompressed
-            },
         )
 
         val forecast = executor.dwd(
@@ -161,9 +154,8 @@ class ProductionForecastSourceExecutorTest {
 
         assertEquals(ForecastProvider.DWD_OPEN_DATA, forecast.origin.provider)
         assertEquals(ModelFamily.DWD_ICON, forecast.origin.modelFamily)
-        assertEquals(1, decompressionCalls)
         assertEquals(1, transport.requests.size)
-        assertContentEquals(decompressed, decoder.requests.single().payload)
+        assertContentEquals(payload, decoder.requests.single().payload)
         val context = assertIs<OfficialGribDecodeContext.Dwd>(decoder.requests.single().context)
         assertEquals(modelRun, context.geometryPlan.modelRun)
         assertEquals(modelRun.plusSeconds(13 * 3600L), context.validTime)
@@ -187,7 +179,6 @@ class ProductionForecastSourceExecutorTest {
                     DecodedGribField(GribForecastParameter.TEMPERATURE_2M, 400.0, GribValueUnit.KELVIN, request.context.validTime),
                 )
             },
-            dwdDecompress = { throw IllegalArgumentException("untrusted payload") },
             diagnostics = diagnostics,
         )
         assertFailsWith<IllegalArgumentException> { executor.noaa(modelRun, 13, coordinate, location, generatedAt) }
@@ -196,7 +187,7 @@ class ProductionForecastSourceExecutorTest {
         assertEquals(listOf(
             ForecastDiagnosticFailure(ForecastDiagnosticStage.FORECAST_MAPPING, ForecastDiagnosticFailureReason.INVALID_DATA),
             ForecastDiagnosticFailure(ForecastDiagnosticStage.ECMWF_INDEX_DOWNLOAD, ForecastDiagnosticFailureReason.HTTP_STATUS, 404),
-            ForecastDiagnosticFailure(ForecastDiagnosticStage.DWD_DECOMPRESSION, ForecastDiagnosticFailureReason.INVALID_DATA),
+            ForecastDiagnosticFailure(ForecastDiagnosticStage.FORECAST_MAPPING, ForecastDiagnosticFailureReason.INVALID_DATA),
         ), recorded)
     }
 
@@ -206,7 +197,6 @@ class ProductionForecastSourceExecutorTest {
     ) = ProductionForecastSourceExecutor(
         httpAdapter = ForecastHttpAdapter(transport),
         gribDecoder = decoder,
-        dwdDecompress = { it },
     )
 
     private class RecordingDecoder : GribFieldDecoder {

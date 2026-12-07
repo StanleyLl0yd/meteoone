@@ -1,10 +1,7 @@
 package com.sl.meteoone.forecast.data.grib
 
-import com.sl.meteoone.forecast.data.dwd.BoundedDwdBzip2Decompressor
 import com.sl.meteoone.forecast.data.dwd.DwdIconGridGeometryPlanner
-import java.io.ByteArrayOutputStream
 import java.time.Instant
-import org.apache.commons.compress.compressors.bzip2.BZip2CompressorOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -23,8 +20,8 @@ class DwdIconGridGeometryDecoderTest {
 
         val geometry = decoder.decode(
             plan = plan,
-            compressedLatitude = bzip2("latitude"),
-            compressedLongitude = bzip2("longitude"),
+            latitudePayload = "latitude".encodeToByteArray(),
+            longitudePayload = "longitude".encodeToByteArray(),
         )
 
         assertEquals(plan.modelRun, geometry.modelRun)
@@ -42,7 +39,7 @@ class DwdIconGridGeometryDecoderTest {
             longitude = coordinateMessage(2, doubleArrayOf(20.0)),
         )
         assertFailsWith<IllegalArgumentException> {
-            badSignature.decode(plan, bzip2("latitude"), bzip2("longitude"))
+            badSignature.decode(plan, "latitude".encodeToByteArray(), "longitude".encodeToByteArray())
         }
 
         val mismatch = decoder(
@@ -50,7 +47,7 @@ class DwdIconGridGeometryDecoderTest {
             longitude = coordinateMessage(2, doubleArrayOf(20.0)),
         )
         assertFailsWith<IllegalArgumentException> {
-            mismatch.decode(plan, bzip2("latitude"), bzip2("longitude"))
+            mismatch.decode(plan, "latitude".encodeToByteArray(), "longitude".encodeToByteArray())
         }
 
         val nonFinite = decoder(
@@ -58,7 +55,7 @@ class DwdIconGridGeometryDecoderTest {
             longitude = coordinateMessage(2, doubleArrayOf(20.0)),
         )
         assertFailsWith<IllegalArgumentException> {
-            nonFinite.decode(plan, bzip2("latitude"), bzip2("longitude"))
+            nonFinite.decode(plan, "latitude".encodeToByteArray(), "longitude".encodeToByteArray())
         }
     }
 
@@ -67,7 +64,6 @@ class DwdIconGridGeometryDecoderTest {
         longitude: NativeGribMessage,
     ): DwdIconGridGeometryDecoder =
         DwdIconGridGeometryDecoder(
-            decompressor = BoundedDwdBzip2Decompressor(),
             nativeSession = EcCodesNativeSession { payload, maxMessages, maxValues ->
                 assertEquals(1, maxMessages)
                 assertEquals(3_000_000, maxValues)
@@ -99,11 +95,4 @@ class DwdIconGridGeometryDecoderTest {
         )
     }
 
-    private fun bzip2(value: String): ByteArray {
-        val output = ByteArrayOutputStream()
-        BZip2CompressorOutputStream(output).use { compressed ->
-            compressed.write(value.encodeToByteArray())
-        }
-        return output.toByteArray()
-    }
 }

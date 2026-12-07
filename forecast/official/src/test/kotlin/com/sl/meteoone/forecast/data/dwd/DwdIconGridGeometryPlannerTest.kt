@@ -13,13 +13,11 @@ class DwdIconGridGeometryPlannerTest {
         val plan = DwdIconGridGeometryPlanner.plan(modelRun)
 
         assertEquals(
-            "https://opendata.dwd.de/weather/nwp/icon/grib/00/clat/" +
-                "icon_global_icosahedral_time-invariant_2026091000_CLAT.grib2.bz2",
+            "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/CLAT/r/2026-09-10T00%3A00/s/PT000H00M.grib2",
             plan.latitudeRequest.uri.toString(),
         )
         assertEquals(
-            "https://opendata.dwd.de/weather/nwp/icon/grib/00/clon/" +
-                "icon_global_icosahedral_time-invariant_2026091000_CLON.grib2.bz2",
+            "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/CLON/r/2026-09-10T00%3A00/s/PT000H00M.grib2",
             plan.longitudeRequest.uri.toString(),
         )
         assertEquals(modelRun, plan.modelRun)
@@ -50,8 +48,8 @@ class DwdIconGridGeometryPlannerTest {
         val wrongRunLongitude = plan.longitudeRequest.copy(
             uri = URI.create(
                 plan.longitudeRequest.uri.toString().replace(
-                    "2026091000_CLON",
-                    "2026091006_CLON",
+                    "2026-09-10T00%3A00",
+                    "2026-09-10T06%3A00",
                 ),
             ),
         )
