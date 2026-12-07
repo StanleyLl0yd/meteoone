@@ -7,6 +7,7 @@ import com.sl.meteoone.core.model.ForecastProvider
 import com.sl.meteoone.core.model.ModelFamily
 import com.sl.meteoone.core.model.SourceForecast
 import com.sl.meteoone.core.network.BoundedHttpsFailureReason
+import com.sl.meteoone.core.network.BoundedHttpsIoKind
 import com.sl.meteoone.core.network.BoundedHttpsResult
 import com.sl.meteoone.core.network.BoundedHttpsTransport
 import com.sl.meteoone.core.network.DefaultBoundedHttpsTransport
@@ -47,6 +48,9 @@ import com.sl.meteoone.forecast.verification.VerificationWeightSampleSource
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 private const val DWD_PREVIOUS_CYCLE_LIMIT = 2
 private const val DWD_CYCLE_HOURS = 6
@@ -210,7 +214,14 @@ private fun BoundedHttpsResult.Failure.toDiagnostic(stage: ForecastDiagnosticSta
     } else {
         when (reason) {
             BoundedHttpsFailureReason.CANCELLED -> ForecastDiagnosticFailureReason.CANCELLED
-            BoundedHttpsFailureReason.IO -> ForecastDiagnosticFailureReason.IO
+            BoundedHttpsFailureReason.IO -> when (ioKind) {
+                BoundedHttpsIoKind.DNS -> ForecastDiagnosticFailureReason.IO_DNS
+                BoundedHttpsIoKind.CONNECTION -> ForecastDiagnosticFailureReason.IO_CONNECTION
+                BoundedHttpsIoKind.TIMEOUT_OR_INTERRUPTED -> ForecastDiagnosticFailureReason.IO_TIMEOUT_OR_INTERRUPTED
+                BoundedHttpsIoKind.TLS -> ForecastDiagnosticFailureReason.IO_TLS
+                BoundedHttpsIoKind.PROTOCOL -> ForecastDiagnosticFailureReason.IO_PROTOCOL
+                null -> ForecastDiagnosticFailureReason.IO
+            }
             BoundedHttpsFailureReason.RESPONSE_TOO_LARGE -> ForecastDiagnosticFailureReason.RESPONSE_TOO_LARGE
             BoundedHttpsFailureReason.INVALID_RESPONSE -> ForecastDiagnosticFailureReason.INVALID_RESPONSE
         }
@@ -325,7 +336,52 @@ class M1ForecastEngine internal constructor(
     internal fun forecast(
         location: ForecastLocation,
         generatedAt: Instant,
-    ): M1ForecastEngineResult {
+    ): M1ForecastEngineResult =
+        combine(planAttempts(location, generatedAt).map(::execute))
+
+    /**
+     * Acquires independent forecast data before returning a deferred fusion step.
+     * The caller may prepare verification evidence concurrently; fusion must be
+     * invoked only after that evidence is ready. Native decodes remain sequential.
+     */
+    suspend fun prepareForecast(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+        generatedAt: Instant,
+    ): () -> M1ForecastEngineResult = coroutineScope {
+        val location = ForecastLocation(
+            latitude = coordinate.latitude,
+            longitude = coordinate.longitude,
+            elevationMeters = elevationMeters,
+            timeZoneId = timeZoneId,
+        )
+        val attempts = planAttempts(location, generatedAt)
+        val official = async(Dispatchers.IO) {
+            attempts.filter { it.provider != ForecastProvider.OPEN_METEO }.map(::execute)
+        }
+        val openMeteo = async(Dispatchers.IO) {
+            attempts.filter { it.provider == ForecastProvider.OPEN_METEO }.map(::execute)
+        }
+        val byIdentity = (official.await() + openMeteo.await()).associateBy { it.identity }
+        val results = attempts.map { byIdentity.getValue(ForecastSourceIdentity(it.provider, it.family)) }
+        val combinePrepared: () -> M1ForecastEngineResult = { combine(results) }
+        combinePrepared
+    }
+
+    private data class SourceAttempt(
+        val provider: ForecastProvider,
+        val family: ModelFamily,
+        val fetch: () -> SourceForecast,
+    )
+
+    private fun execute(source: SourceAttempt): ForecastSourceResult =
+        attempt(source.provider, source.family, source.fetch)
+
+    private fun planAttempts(
+        location: ForecastLocation,
+        generatedAt: Instant,
+    ): List<SourceAttempt> {
         val coordinate = ForecastCoordinate(
             latitude = location.latitude,
             longitude = location.longitude,
@@ -334,8 +390,8 @@ class M1ForecastEngine internal constructor(
         val hourlyForecastHour = ForecastOfficialRunPolicy.hourlyForecastHour(modelRun, generatedAt)
         val ecmwfForecastHour = ForecastOfficialRunPolicy.ecmwfForecastHour(modelRun, generatedAt)
 
-        val results = listOf(
-            attempt(ForecastProvider.NOAA_NOMADS, ModelFamily.NOAA_GFS) {
+        return listOf(
+            SourceAttempt(ForecastProvider.NOAA_NOMADS, ModelFamily.NOAA_GFS) {
                 sourceExecutor.noaa(
                     modelRun = modelRun,
                     forecastHour = hourlyForecastHour,
@@ -344,7 +400,7 @@ class M1ForecastEngine internal constructor(
                     generatedAt = generatedAt,
                 )
             },
-            attempt(ForecastProvider.OPEN_METEO, ModelFamily.NOAA_GFS) {
+            SourceAttempt(ForecastProvider.OPEN_METEO, ModelFamily.NOAA_GFS) {
                 sourceExecutor.openMeteo(
                     model = OpenMeteoModel.NOAA_GFS_GLOBAL,
                     coordinate = coordinate,
@@ -352,7 +408,7 @@ class M1ForecastEngine internal constructor(
                     generatedAt = generatedAt,
                 )
             },
-            attempt(ForecastProvider.ECMWF_OPEN_DATA, ModelFamily.ECMWF_IFS) {
+            SourceAttempt(ForecastProvider.ECMWF_OPEN_DATA, ModelFamily.ECMWF_IFS) {
                 sourceExecutor.ecmwf(
                     modelRun = modelRun,
                     forecastHour = ecmwfForecastHour,
@@ -361,7 +417,7 @@ class M1ForecastEngine internal constructor(
                     generatedAt = generatedAt,
                 )
             },
-            attempt(ForecastProvider.OPEN_METEO, ModelFamily.ECMWF_IFS) {
+            SourceAttempt(ForecastProvider.OPEN_METEO, ModelFamily.ECMWF_IFS) {
                 sourceExecutor.openMeteo(
                     model = OpenMeteoModel.ECMWF_IFS,
                     coordinate = coordinate,
@@ -369,7 +425,7 @@ class M1ForecastEngine internal constructor(
                     generatedAt = generatedAt,
                 )
             },
-            attempt(ForecastProvider.DWD_OPEN_DATA, ModelFamily.DWD_ICON) {
+            SourceAttempt(ForecastProvider.DWD_OPEN_DATA, ModelFamily.DWD_ICON) {
                 dwdWithPublicationFallback(
                     modelRun = modelRun,
                     forecastHour = hourlyForecastHour,
@@ -378,7 +434,7 @@ class M1ForecastEngine internal constructor(
                     generatedAt = generatedAt,
                 )
             },
-            attempt(ForecastProvider.OPEN_METEO, ModelFamily.DWD_ICON) {
+            SourceAttempt(ForecastProvider.OPEN_METEO, ModelFamily.DWD_ICON) {
                 sourceExecutor.openMeteo(
                     model = OpenMeteoModel.DWD_ICON_GLOBAL,
                     coordinate = coordinate,
@@ -387,7 +443,9 @@ class M1ForecastEngine internal constructor(
                 )
             },
         )
+    }
 
+    private fun combine(results: List<ForecastSourceResult>): M1ForecastEngineResult {
         val baseline = results
             .filterIsInstance<ForecastSourceResult.Success>()
             .firstOrNull { result -> result.forecast.origin.provider == ForecastProvider.OPEN_METEO }

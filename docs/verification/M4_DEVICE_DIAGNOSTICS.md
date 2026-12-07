@@ -58,5 +58,8 @@ This is public-source production Kotlin evidence, not Android device evidence.
 
 Physical-device execution evidence is mandatory to close #303. Host JNI
 regressions, translated emulator runs, signed APK integrity and CI remain separate,
-insufficient evidence. A subsequent signed diagnostic release requires explicit
-owner authorization and fresh exact-source verification.
+insufficient evidence. A subsequent signed diagnostic release requires fresh exact-source verification. Standing owner publication authorization is recorded in #303.
+
+## Timing and transport diagnostics
+
+The opt-in report includes bounded monotonic elapsed milliseconds for M4 preparation, forecast acquisition, fusion and total refresh work (including snapshot storage, excluding mutex wait). M4 preparation and forecast acquisition may overlap, so their durations must not be added to estimate total latency. Durations are capped at one hour. No collection occurs outside the explicit diagnostic refresh. Known transport IO failures are mapped to fixed DNS, connection, timeout/interruption, TLS or protocol categories; unclassified failures remain IO. No exception messages, URLs, network addresses or certificate details enter the report. An IO category is evidence of a failure class, not proof of its root cause.

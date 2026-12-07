@@ -22,9 +22,17 @@ interface ForecastDiagnosticProbe {
     fun m4StoredRuns(count: Int) {}
     fun m4Evidence(observationCount: Int, samples: Map<ForecastWeightParameter, Int>) {}
     fun m4Failure() {}
+    fun refreshTiming(stage: ForecastDiagnosticTiming, elapsedMillis: Long) {}
 }
 
 object NoOpForecastDiagnosticProbe : ForecastDiagnosticProbe
+
+enum class ForecastDiagnosticTiming {
+    M4_PREPARATION,
+    FORECAST_ACQUISITION,
+    FUSION,
+    REFRESH_TOTAL,
+}
 
 enum class ForecastDiagnosticFallbackReason {
     INVALID_LEAD,
@@ -61,6 +69,11 @@ enum class ForecastDiagnosticStage {
 
 enum class ForecastDiagnosticFailureReason {
     IO,
+    IO_DNS,
+    IO_CONNECTION,
+    IO_TIMEOUT_OR_INTERRUPTED,
+    IO_TLS,
+    IO_PROTOCOL,
     RESPONSE_TOO_LARGE,
     INVALID_RESPONSE,
     CANCELLED,

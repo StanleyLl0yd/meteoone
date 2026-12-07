@@ -24,6 +24,9 @@ import com.sl.meteoone.verification.domain.VerificationSample
 import com.sl.meteoone.verification.domain.VerificationWeightRequest
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -88,6 +91,43 @@ class M1ForecastEngineTest {
             executor.openMeteoModels,
         )
         assertEquals(emptyList(), available.failedSources)
+    }
+
+    @Test
+    fun parallelAcquisitionOverlapsProviderGroupsAndPreservesCanonicalOrdering() = runBlocking {
+        val underlying = FakeForecastSourceExecutor()
+        val officialStarted = CountDownLatch(1)
+        val openStarted = CountDownLatch(1)
+        val executor = object : ForecastSourceExecutor by underlying {
+            override fun noaa(
+                modelRun: Instant, forecastHour: Int, coordinate: ForecastCoordinate,
+                location: ForecastLocation, generatedAt: Instant,
+            ): SourceForecast {
+                officialStarted.countDown()
+                check(openStarted.await(5, TimeUnit.SECONDS))
+                return underlying.noaa(modelRun, forecastHour, coordinate, location, generatedAt)
+            }
+            override fun openMeteo(
+                model: OpenMeteoModel, coordinate: ForecastCoordinate,
+                location: ForecastLocation, generatedAt: Instant,
+            ): SourceForecast {
+                openStarted.countDown()
+                check(officialStarted.await(5, TimeUnit.SECONDS))
+                return underlying.openMeteo(model, coordinate, location, generatedAt)
+            }
+        }
+        val prepared = M1ForecastEngine(executor).prepareForecast(
+            ForecastCoordinate(location.latitude, location.longitude),
+            location.elevationMeters, location.timeZoneId, generatedAt,
+        )
+        val actual = assertIs<M1ForecastEngineResult.Available>(prepared())
+        val expected = assertIs<M1ForecastEngineResult.Available>(
+            M1ForecastEngine(FakeForecastSourceExecutor()).forecast(location, generatedAt),
+        )
+        assertEquals(expected.successfulSources, actual.successfulSources)
+        assertEquals(expected.failedSources, actual.failedSources)
+        assertEquals(expected.forecast, actual.forecast)
+        assertEquals(expected.sourceForecasts, actual.sourceForecasts)
     }
 
     @Test

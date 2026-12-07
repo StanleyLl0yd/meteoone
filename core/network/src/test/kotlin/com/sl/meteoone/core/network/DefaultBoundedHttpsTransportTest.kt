@@ -1,6 +1,11 @@
 package com.sl.meteoone.core.network
 
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.ProtocolException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLHandshakeException
 import java.net.URI
 import kotlin.reflect.KClass
 import kotlin.test.Test
@@ -137,6 +142,26 @@ class DefaultBoundedHttpsTransportTest {
         )
     }
 
+    @Test
+    fun classifiesBoundedIoCausesWithoutMessagesAndDoesNotMislabelCallTimeoutAsCancellation() {
+        val cases = listOf(
+            UnknownHostException("private host") to BoundedHttpsIoKind.DNS,
+            ConnectException("private address") to BoundedHttpsIoKind.CONNECTION,
+            InterruptedIOException("timeout") to BoundedHttpsIoKind.TIMEOUT_OR_INTERRUPTED,
+            SSLHandshakeException("private chain") to BoundedHttpsIoKind.TLS,
+            ProtocolException("private response") to BoundedHttpsIoKind.PROTOCOL,
+            IOException("unknown") to null,
+        )
+        for ((exception, kind) in cases) {
+            val call = DefaultBoundedHttpsTransport(
+                FakeCallFactory(throwable = exception, internallyCancelOnFailure = true),
+            ).newCall(BoundedHttpsRequest(URI.create("https://example.com/data"), 10))
+            val failure = assertIs<BoundedHttpsResult.Failure>(call.execute())
+            assertEquals(BoundedHttpsFailureReason.IO, failure.reason)
+            assertEquals(kind, failure.ioKind)
+        }
+    }
+
     private class UnknownLengthBody(data: ByteArray) : ResponseBody() {
         private val buffer = Buffer().write(data)
 
@@ -149,6 +174,7 @@ class DefaultBoundedHttpsTransportTest {
 
     private class FakeCallFactory(
         private val throwable: IOException? = null,
+        private val internallyCancelOnFailure: Boolean = false,
         private val responseFactory: (Request) -> Response = { error("No response configured") },
     ) : Call.Factory {
         var lastRequest: Request? = null
@@ -156,13 +182,14 @@ class DefaultBoundedHttpsTransportTest {
 
         override fun newCall(request: Request): Call {
             lastRequest = request
-            return FakeCall(request, throwable, responseFactory)
+            return FakeCall(request, throwable, internallyCancelOnFailure, responseFactory)
         }
     }
 
     private class FakeCall(
         private val requestValue: Request,
         private val throwable: IOException?,
+        private val internallyCancelOnFailure: Boolean,
         private val responseFactory: (Request) -> Response,
     ) : Call {
         private var executed = false
@@ -173,7 +200,10 @@ class DefaultBoundedHttpsTransportTest {
         override fun execute(): Response {
             executed = true
             if (cancelled) throw IOException("cancelled")
-            throwable?.let { throw it }
+            throwable?.let {
+                if (internallyCancelOnFailure) cancelled = true
+                throw it
+            }
             return responseFactory(requestValue)
         }
 
@@ -199,7 +229,7 @@ class DefaultBoundedHttpsTransportTest {
 
         override fun <T : Any> tag(type: Class<T>, computeIfAbsent: () -> T): T = computeIfAbsent()
 
-        override fun clone(): Call = FakeCall(requestValue, throwable, responseFactory)
+        override fun clone(): Call = FakeCall(requestValue, throwable, internallyCancelOnFailure, responseFactory)
     }
 
     private companion object {
