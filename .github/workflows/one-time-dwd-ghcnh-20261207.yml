@@ -36,21 +36,23 @@ jobs:
                   print(f"{label} error={type(error).__name__} cause={type(getattr(error,'reason',None)).__name__} ms={int((time.monotonic()-start)*1000)}")
               return b""
           print("UTC",now.isoformat(),"requested_valid",valid.isoformat())
-          for suffix in ("", "icon/", "icon/grib/", "icon/grib/00/", "icon/grib/06/", "icon/grib/12/", "icon/grib/18/", "icon/grib/12/t_2m/", "icon-eu/grib/12/t_2m/"):
-              directory=probe("DWD tree "+suffix,"https://opendata.dwd.de/weather/nwp/"+suffix,2*1024*1024)
-              links=re.findall(rb'href="([^"]+)"',directory)
-              print("DWD links",suffix,[x.decode("ascii",errors="replace") for x in links[:20]])
+          base="https://opendata.dwd.de/weather/nwp/v1/m/"
+          def listing(url):
+              data=probe("DWD v1 index "+url.removeprefix(base),url,2*1024*1024)
+              links=re.findall(rb'href="([^"]+)"',data)
+              print("DWD v1 links",[x.decode("ascii",errors="replace") for x in links[:35]])
+          listing(base)
+          for suffix in ("icon/", "icon/p/", "icon/p/T_2M/", "icon/p/T_2M/r/", "icon/p/CLAT/", "icon/p/CLAT/r/", "icon/p/CLON/r/"):
+              listing(base+suffix)
           for offset in range(3):
               cycle=run-dt.timedelta(hours=6*offset)
               hour=int((valid-cycle).total_seconds()//3600)
-              root=f"https://opendata.dwd.de/weather/nwp/icon/grib/{cycle:%H}/t_2m/"
-              expected=f"icon_global_icosahedral_single-level_{cycle:%Y%m%d%H}_{hour:03d}_T_2M.grib2.bz2"
-              index=probe(f"DWD index {cycle:%Y%m%d%H}",root,2*1024*1024)
-              files=re.findall(rb'icon_global_[^"< >]+_T_2M\.grib2\.bz2',index)
-              print("DWD expected",expected,"listed",expected.encode() in files,"unique_files",len(set(files)))
-              for name in sorted(set(files))[:4]:
-                  print("DWD sample",name.decode("ascii",errors="replace"))
-              probe(f"DWD exact {cycle:%Y%m%d%H} lead={hour}",root+expected,8*1024*1024,method="HEAD")
+              token=cycle.strftime("%Y-%m-%dT%H")+"%3A00"
+              for field,lead in (("T_2M",hour),("CLAT",0),("CLON",0)):
+                  directory=f"{base}icon/p/{field}/r/{token}/s/"
+                  if offset==0: listing(directory)
+                  url=directory+f"PT{lead:03d}H00M.grib2"
+                  probe(f"DWD v1 {field} {cycle:%Y%m%d%H} lead={lead}",url,32*1024*1024,method="HEAD")
           probe("GHCNh catalog","https://www.ncei.noaa.gov/oa/global-historical-climatology-network/hourly/doc/ghcnh-station-list.txt",8*1024*1024)
           PY
       - name: Check GHCNh TLS chain with system trust
