@@ -12,7 +12,6 @@ android {
 
     defaultConfig {
         minSdk = 26
-        testInstrumentationRunner = "com.sl.meteoone.forecast.data.execution.DwdProbeInstrumentation"
         consumerProguardFiles("consumer-rules.pro")
     }
 
