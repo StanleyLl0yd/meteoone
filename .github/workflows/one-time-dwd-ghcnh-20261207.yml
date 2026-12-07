@@ -9,11 +9,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
+      - name: Install system ecCodes inspection tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libeccodes-tools
       - name: Probe bounded official public endpoints
         run: |
           python3 - <<'PY'
           import datetime as dt
-          import re, ssl, time, urllib.error, urllib.request
+          import re, ssl, time, urllib.error, urllib.request, subprocess, tempfile, pathlib
           now = dt.datetime.now(dt.timezone.utc)
           guarded = now - dt.timedelta(hours=7)
           run = guarded.replace(hour=guarded.hour//6*6, minute=0, second=0, microsecond=0)
@@ -52,7 +56,17 @@ jobs:
                   directory=f"{base}icon/p/{field}/r/{token}/s/"
                   if offset==0: listing(directory)
                   url=directory+f"PT{lead:03d}H00M.grib2"
-                  probe(f"DWD v1 {field} {cycle:%Y%m%d%H} lead={lead}",url,32*1024*1024,method="HEAD")
+                  if offset==0:
+                      data=probe(f"DWD v1 {field} {cycle:%Y%m%d%H} lead={lead}",url,32*1024*1024)
+                      if data:
+                          assert data[:4]==b"GRIB" and data[-4:]==b"7777",field
+                          with tempfile.TemporaryDirectory() as work:
+                              file=pathlib.Path(work)/"field.grib2"
+                              file.write_bytes(data)
+                              result=subprocess.run(["grib_get","-f","-p","edition,discipline,parameterCategory,parameterNumber,gridDefinitionTemplateNumber,productDefinitionTemplateNumber,numberOfDataPoints,numberOfValues,dataDate,dataTime,forecastTime,packingType",str(file)],capture_output=True,text=True,check=True)
+                              print("DWD v1 GRIB",field,result.stdout.strip())
+                  else:
+                      probe(f"DWD v1 {field} {cycle:%Y%m%d%H} lead={lead}",url,32*1024*1024,method="HEAD")
           probe("GHCNh catalog","https://www.ncei.noaa.gov/oa/global-historical-climatology-network/hourly/doc/ghcnh-station-list.txt",8*1024*1024)
           PY
       - name: Check GHCNh TLS chain with system trust
