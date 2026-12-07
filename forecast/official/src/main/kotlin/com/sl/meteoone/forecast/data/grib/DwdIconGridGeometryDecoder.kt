@@ -1,6 +1,5 @@
 package com.sl.meteoone.forecast.data.grib
 
-import com.sl.meteoone.forecast.data.dwd.BoundedDwdBzip2Decompressor
 import com.sl.meteoone.forecast.data.dwd.DwdIconGridGeometryPlan
 
 private const val DWD_GEOMETRY_METADATA_LONG_COUNT = 35
@@ -13,29 +12,28 @@ private const val PRODUCT_DEFINITION_TEMPLATE_INSTANTANEOUS = 0L
 private const val GRID_DEFINITION_TEMPLATE_ICOSAHEDRAL = 101L
 
 class DwdIconGridGeometryDecoder(
-    private val decompressor: BoundedDwdBzip2Decompressor,
     private val nativeSession: EcCodesNativeSession,
 ) {
     fun decode(
         plan: DwdIconGridGeometryPlan,
-        compressedLatitude: ByteArray,
-        compressedLongitude: ByteArray,
+        latitudePayload: ByteArray,
+        longitudePayload: ByteArray,
     ): DwdIconGridGeometry =
         assemble(
             plan = plan,
-            latitudes = decodeLatitude(compressedLatitude),
-            longitudesDegreesEast = decodeLongitude(compressedLongitude),
+            latitudes = decodeLatitude(latitudePayload),
+            longitudesDegreesEast = decodeLongitude(longitudePayload),
         )
 
-    fun decodeLatitude(compressed: ByteArray): DoubleArray =
+    fun decodeLatitude(payload: ByteArray): DoubleArray =
         decodeCoordinateField(
-            compressed = compressed,
+            payload = payload,
             field = GeometryField.LATITUDE,
         )
 
-    fun decodeLongitude(compressed: ByteArray): DoubleArray {
+    fun decodeLongitude(payload: ByteArray): DoubleArray {
         val values = decodeCoordinateField(
-            compressed = compressed,
+            payload = payload,
             field = GeometryField.LONGITUDE,
         )
         return DoubleArray(values.size) { index ->
@@ -59,10 +57,9 @@ class DwdIconGridGeometryDecoder(
     }
 
     private fun decodeCoordinateField(
-        compressed: ByteArray,
+        payload: ByteArray,
         field: GeometryField,
     ): DoubleArray {
-        val payload = decompressor.decompress(compressed)
         val messages = nativeSession.decode(
             payload = payload,
             maxMessages = 1,

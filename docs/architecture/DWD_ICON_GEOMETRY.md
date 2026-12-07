@@ -2,13 +2,13 @@
 
 Status: M1 production boundary.
 
-DWD ICON forecast fields use the native icosahedral grid (GRIB2 GDT 101). MeteoOne therefore resolves a normalized forecast coordinate against the official time-invariant `CLAT` and `CLON` fields before selecting a point from DWD forecast fields.
+DWD ICON forecast fields are retrieved from the versioned `/weather/nwp/v1/m/icon/p/<parameter>/r/<UTC-run>/s/PT<lead>H00M.grib2` endpoint as raw GRIB2 (no outer bzip2 compression). The native icosahedral grid (GRIB2 GDT 101) is retained. MeteoOne therefore resolves a normalized forecast coordinate against the official time-invariant `CLAT` and `CLON` fields before selecting a point from DWD forecast fields.
 
 ## Ownership and provenance
 
 `DwdIconGridGeometryPlanner` is the authority for the two official geometry requests. Both request URIs are derived from one validated operational ICON `modelRun` (00/06/12/18 UTC). Geometry ownership is attached to that plan's `modelRun`; MeteoOne does not infer run ownership from the time metadata inside the time-invariant CLAT/CLON GRIB messages.
 
-The production loader uses the same bounded M1 transport, DWD bzip2 decompressor and ecCodes JNI session as direct forecast decoding. It validates one GRIB2 message per coordinate field, the native boundary layout, bounded value cardinality, CLAT/CLON signatures (`discipline/category/number` `0/191/1` and `0/191/2`), instantaneous PDT 0, GDT 101, finite geographic coordinates and exact CLAT/CLON cardinality equality. Longitudes are normalized to MeteoOne's `[0, 360)` degrees-east representation only after their source range is validated.
+The production loader uses the same bounded M1 transport and ecCodes JNI session as direct forecast decoding. It validates one GRIB2 message per coordinate field, the native boundary layout, bounded value cardinality, CLAT/CLON signatures (`discipline/category/number` `0/191/1` and `0/191/2`), instantaneous PDT 0, GDT 101, finite geographic coordinates and exact CLAT/CLON cardinality equality. Longitudes are normalized to MeteoOne's `[0, 360)` degrees-east representation only after their source range is validated.
 
 ## Operational publication fallback
 

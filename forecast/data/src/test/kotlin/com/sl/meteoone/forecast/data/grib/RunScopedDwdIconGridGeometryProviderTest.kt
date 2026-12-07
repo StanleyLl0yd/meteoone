@@ -6,13 +6,10 @@ import com.sl.meteoone.core.network.BoundedHttpsRequest
 import com.sl.meteoone.core.network.BoundedHttpsResponse
 import com.sl.meteoone.core.network.BoundedHttpsResult
 import com.sl.meteoone.core.network.BoundedHttpsTransport
-import com.sl.meteoone.forecast.data.dwd.BoundedDwdBzip2Decompressor
 import com.sl.meteoone.forecast.data.dwd.DwdIconGridGeometryPlanner
 import com.sl.meteoone.forecast.data.transport.ForecastHttpAdapter
 import com.sl.meteoone.forecast.data.transport.ForecastTransportFailure
-import java.io.ByteArrayOutputStream
 import java.time.Instant
-import org.apache.commons.compress.compressors.bzip2.BZip2CompressorOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -80,7 +77,7 @@ class RunScopedDwdIconGridGeometryProviderTest {
     @Test
     fun `failed replacement does not publish partial geometry or corrupt prior run`() {
         val transport = GeometryTransport().apply {
-            failLongitudeForRunToken = "2026091100"
+            failLongitudeForRunToken = "2026-09-11T00:00"
         }
         val provider = provider(transport, geometrySession())
         val planA = DwdIconGridGeometryPlanner.plan(runA)
@@ -100,7 +97,7 @@ class RunScopedDwdIconGridGeometryProviderTest {
     @Test
     fun `geometry HTTP status survives response validation`() {
         val transport = GeometryTransport().apply {
-            failLongitudeForRunToken = "2026091018"
+            failLongitudeForRunToken = "2026-09-10T18:00"
             failureStatus = 404
         }
         val failure = assertFailsWith<ForecastTransportFailure> {
@@ -171,7 +168,6 @@ class RunScopedDwdIconGridGeometryProviderTest {
         nativeSession: EcCodesNativeSession,
     ) = RunScopedDwdIconGridGeometryProvider(
         httpAdapter = ForecastHttpAdapter(transport),
-        decompressor = BoundedDwdBzip2Decompressor(),
         nativeSession = nativeSession,
     )
 
@@ -214,19 +210,19 @@ class RunScopedDwdIconGridGeometryProviderTest {
             requests += request
             val path = request.uri.path
             val shouldFail =
-                path.contains("/clon/") &&
+                path.contains("/CLON/") &&
                     failLongitudeForRunToken?.let(path::contains) == true
             val result = if (shouldFail) {
                 failureStatus?.let { status ->
                     BoundedHttpsResult.Success(BoundedHttpsResponse(status, emptyMap(), byteArrayOf()))
                 } ?: BoundedHttpsResult.Failure(BoundedHttpsFailureReason.IO)
             } else {
-                val marker = if (path.contains("/clat/")) "latitude" else "longitude"
+                val marker = if (path.contains("/CLAT/")) "latitude" else "longitude"
                 BoundedHttpsResult.Success(
                     BoundedHttpsResponse(
                         statusCode = 200,
                         headers = emptyMap(),
-                        body = bzip2(marker),
+                        body = marker.encodeToByteArray(),
                     ),
                 )
             }
@@ -237,13 +233,4 @@ class RunScopedDwdIconGridGeometryProviderTest {
         }
     }
 
-    private companion object {
-        fun bzip2(value: String): ByteArray {
-            val output = ByteArrayOutputStream()
-            BZip2CompressorOutputStream(output).use { compressed ->
-                compressed.write(value.encodeToByteArray())
-            }
-            return output.toByteArray()
-        }
-    }
 }
