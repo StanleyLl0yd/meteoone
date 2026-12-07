@@ -1,0 +1,55 @@
+name: One-time DWD and GHCNh public transport probe
+on:
+  push:
+    branches: [probe/dwd-ghcnh-20261207]
+    paths: [.github/workflows/one-time-dwd-ghcnh-20261207.yml]
+permissions: {}
+jobs:
+  public-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Probe bounded official public endpoints
+        run: |
+          python3 - <<'PY'
+          import datetime as dt
+          import re, ssl, time, urllib.error, urllib.request
+          now = dt.datetime.now(dt.timezone.utc)
+          guarded = now - dt.timedelta(hours=7)
+          run = guarded.replace(hour=guarded.hour//6*6, minute=0, second=0, microsecond=0)
+          valid = now.replace(minute=0, second=0, microsecond=0) + dt.timedelta(hours=1)
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+          def probe(label, url, max_bytes, method="GET"):
+              start=time.monotonic()
+              try:
+                  request=urllib.request.Request(url, headers={"Accept-Encoding":"identity"}, method=method)
+                  with opener.open(request,timeout=20) as response:
+                      data=response.read(max_bytes+1)
+                      print(f"{label} status={response.status} bytes={len(data)} within_bound={len(data)<=max_bytes} ms={int((time.monotonic()-start)*1000)}")
+                      return data if len(data)<=max_bytes else b""
+              except urllib.error.HTTPError as error:
+                  print(f"{label} status={error.code} ms={int((time.monotonic()-start)*1000)}")
+              except (OSError, urllib.error.URLError) as error:
+                  print(f"{label} error={type(error).__name__} cause={type(getattr(error,'reason',None)).__name__} ms={int((time.monotonic()-start)*1000)}")
+              return b""
+          print("UTC",now.isoformat(),"requested_valid",valid.isoformat())
+          for offset in range(3):
+              cycle=run-dt.timedelta(hours=6*offset)
+              hour=int((valid-cycle).total_seconds()//3600)
+              root=f"https://opendata.dwd.de/weather/nwp/icon/grib/{cycle:%H}/t_2m/"
+              expected=f"icon_global_icosahedral_single-level_{cycle:%Y%m%d%H}_{hour:03d}_T_2M.grib2.bz2"
+              index=probe(f"DWD index {cycle:%Y%m%d%H}",root,2*1024*1024)
+              files=re.findall(rb'icon_global_[^"< >]+_T_2M\.grib2\.bz2',index)
+              print("DWD expected",expected,"listed",expected.encode() in files,"unique_files",len(set(files)))
+              for name in sorted(set(files))[:4]:
+                  print("DWD sample",name.decode("ascii",errors="replace"))
+              probe(f"DWD exact {cycle:%Y%m%d%H} lead={hour}",root+expected,8*1024*1024,method="HEAD")
+          probe("GHCNh catalog","https://www.ncei.noaa.gov/oa/global-historical-climatology-network/hourly/doc/ghcnh-station-list.txt",8*1024*1024)
+          PY
+      - name: Check GHCNh TLS chain with system trust
+        run: |
+          set -o pipefail
+          timeout 25 openssl s_client -connect www.ncei.noaa.gov:443 -servername www.ncei.noaa.gov -verify_hostname www.ncei.noaa.gov -verify_return_error -showcerts </dev/null 2>&1 | grep -E '^(depth=| *[0-9]+ s:| *i:|Verification:|Verify return code:|verify error:)'
