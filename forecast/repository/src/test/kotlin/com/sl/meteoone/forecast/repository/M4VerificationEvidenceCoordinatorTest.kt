@@ -39,6 +39,8 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeout
 
 class M4VerificationEvidenceCoordinatorTest {
     private val coordinate = ForecastCoordinate(59.9, 30.3)
@@ -317,6 +319,48 @@ class M4VerificationEvidenceCoordinatorTest {
             source.forecast(coordinate, null, "UTC", evaluatedAt),
         )
         assertEquals(listOf(sample), visibleDuringDelegate)
+        assertEquals(emptyList(), sampleSource.samples(request).toList())
+    }
+
+    @Test
+    fun acquisitionOverlapsEvidencePreparationButFusionWaitsForSamples() = runBlocking {
+        val sample = sample()
+        val sampleSource = RefreshScopedVerificationWeightSampleSource()
+        val request = weightRequest()
+        val evidenceStarted = CompletableDeferred<Unit>()
+        val acquisitionStarted = CompletableDeferred<Unit>()
+        val source = M4ForecastRefreshSource(
+            coordinator = M4VerificationEvidenceSource { _, _, _, _ ->
+                evidenceStarted.complete(Unit)
+                acquisitionStarted.await()
+                listOf(sample)
+            },
+            sampleSource = sampleSource,
+            delegate = object : ForecastRefreshSource {
+                override suspend fun forecast(
+                    coordinate: ForecastCoordinate, elevationMeters: Int?,
+                    timeZoneId: String, generatedAt: Instant,
+                ): ForecastRefreshSourceResult = error("Expected split acquisition")
+                override suspend fun prepareForecast(
+                    coordinate: ForecastCoordinate, elevationMeters: Int?,
+                    timeZoneId: String, generatedAt: Instant,
+                ): (suspend () -> ForecastRefreshSourceResult) {
+                    acquisitionStarted.complete(Unit)
+                    evidenceStarted.await()
+                    assertEquals(emptyList(), sampleSource.samples(request).toList())
+                    return {
+                        assertEquals(listOf(sample), sampleSource.samples(request).toList())
+                        ForecastRefreshSourceResult.Unavailable
+                    }
+                }
+            },
+        )
+        withTimeout(5_000) {
+            assertEquals(
+                ForecastRefreshSourceResult.Unavailable,
+                source.forecast(coordinate, null, "UTC", evaluatedAt),
+            )
+        }
         assertEquals(emptyList(), sampleSource.samples(request).toList())
     }
 

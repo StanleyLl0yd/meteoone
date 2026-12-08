@@ -2,6 +2,12 @@ package com.sl.meteoone.core.network
 
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ProtocolException
+import java.net.SocketException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.TimeUnit
 import okhttp3.Call
 import okhttp3.CookieJar
@@ -51,8 +57,10 @@ private class OkHttpBoundedCall(
     private val delegate: Call,
     private val maxResponseBytes: Long,
 ) : BoundedHttpsCall {
+    private val explicitlyCancelled = AtomicBoolean(false)
+
     override fun execute(): BoundedHttpsResult {
-        if (delegate.isCanceled()) {
+        if (explicitlyCancelled.get()) {
             return BoundedHttpsResult.Failure(BoundedHttpsFailureReason.CANCELLED)
         }
 
@@ -118,17 +126,29 @@ private class OkHttpBoundedCall(
                     ),
                 )
             }
-        } catch (_: IOException) {
-            val reason = if (delegate.isCanceled()) {
-                BoundedHttpsFailureReason.CANCELLED
+        } catch (error: IOException) {
+            if (explicitlyCancelled.get()) {
+                BoundedHttpsResult.Failure(BoundedHttpsFailureReason.CANCELLED)
             } else {
-                BoundedHttpsFailureReason.IO
+                BoundedHttpsResult.Failure(BoundedHttpsFailureReason.IO, ioKind = classifyIo(error))
             }
-            BoundedHttpsResult.Failure(reason)
         }
     }
 
     override fun cancel() {
+        explicitlyCancelled.set(true)
         delegate.cancel()
     }
 }
+
+private fun classifyIo(error: IOException): BoundedHttpsIoKind? =
+    generateSequence<Throwable>(error) { it.cause }.take(8).firstNotNullOfOrNull { cause ->
+        when (cause) {
+            is UnknownHostException -> BoundedHttpsIoKind.DNS
+            is SSLException -> BoundedHttpsIoKind.TLS
+            is InterruptedIOException -> BoundedHttpsIoKind.TIMEOUT_OR_INTERRUPTED
+            is ProtocolException -> BoundedHttpsIoKind.PROTOCOL
+            is SocketException -> BoundedHttpsIoKind.CONNECTION
+            else -> null
+        }
+    }

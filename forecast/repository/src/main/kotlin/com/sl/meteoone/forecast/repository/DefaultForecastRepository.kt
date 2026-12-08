@@ -9,6 +9,7 @@ import com.sl.meteoone.core.model.FusedForecast
 import com.sl.meteoone.core.model.SourceForecast
 import com.sl.meteoone.forecast.data.execution.M1ForecastEngine
 import com.sl.meteoone.forecast.data.execution.M1ForecastEngineResult
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticTiming
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -74,6 +75,15 @@ internal fun interface ForecastRefreshSource {
         timeZoneId: String,
         generatedAt: Instant,
     ): ForecastRefreshSourceResult
+
+    suspend fun prepareForecast(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+        generatedAt: Instant,
+    ): (suspend () -> ForecastRefreshSourceResult) = {
+        forecast(coordinate, elevationMeters, timeZoneId, generatedAt)
+    }
 }
 
 internal class M1ForecastRefreshSource(
@@ -84,14 +94,20 @@ internal class M1ForecastRefreshSource(
         elevationMeters: Int?,
         timeZoneId: String,
         generatedAt: Instant,
-    ): ForecastRefreshSourceResult = when (
-        val result = engine.forecast(
-            coordinate = coordinate,
-            elevationMeters = elevationMeters,
-            timeZoneId = timeZoneId,
-            generatedAt = generatedAt,
-        )
-    ) {
+    ): ForecastRefreshSourceResult =
+        prepareForecast(coordinate, elevationMeters, timeZoneId, generatedAt).invoke()
+
+    override suspend fun prepareForecast(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+        generatedAt: Instant,
+    ): (suspend () -> ForecastRefreshSourceResult) {
+        val combine = engine.prepareForecast(coordinate, elevationMeters, timeZoneId, generatedAt)
+        return { mapResult(combine()) }
+    }
+
+    private fun mapResult(result: M1ForecastEngineResult): ForecastRefreshSourceResult = when (result) {
         is M1ForecastEngineResult.Available -> ForecastRefreshSourceResult.Available(
             forecast = result.forecast,
             sourceForecasts = result.sourceForecasts,
@@ -224,6 +240,7 @@ internal class DefaultForecastRepository(
         val recorder = diagnosticRecorder ?: return null
         return refreshMutex.withLock {
             recorder.start()
+            val started = System.nanoTime()
             try {
                 val outcome = try {
                     withContext(ioDispatcher) {
@@ -236,6 +253,7 @@ internal class DefaultForecastRepository(
                 } catch (_: LinkageError) {
                     ForecastRefreshResult.Failed
                 }
+                recorder.refreshTiming(ForecastDiagnosticTiming.REFRESH_TOTAL, (System.nanoTime() - started) / 1_000_000L)
                 recorder.finish(outcome, clock.instant())
             } finally {
                 recorder.discard()

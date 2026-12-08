@@ -5,10 +5,12 @@ import com.sl.meteoone.core.model.ModelFamily
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticFallbackReason
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailure
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticProbe
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticTiming
 import com.sl.meteoone.forecast.domain.ForecastWeightParameter
 import java.time.Instant
 
 private const val MAX_DIAGNOSTIC_COUNT = 10_000
+private const val MAX_DIAGNOSTIC_DURATION_MS = 3_600_000L
 
 data class ForecastDiagnosticSource(
     val provider: ForecastProvider,
@@ -44,6 +46,7 @@ data class ForecastDiagnosticReport(
     val weights: List<ForecastDiagnosticWeight>,
     val m4Failed: Boolean,
     val observationIssues: Map<ForecastDiagnosticFailure, Int> = emptyMap(),
+    val timingsMillis: Map<ForecastDiagnosticTiming, Long> = emptyMap(),
 ) {
     /** Strict field allowlist: no coordinates, station IDs, paths, URLs or network exceptions. */
     fun sanitizedText(version: String, abi: String): String = buildString {
@@ -87,6 +90,9 @@ data class ForecastDiagnosticReport(
             )
         }
         appendLine("M4 preparation failed: $m4Failed")
+        ForecastDiagnosticTiming.entries.forEach { stage ->
+            timingsMillis[stage]?.let { appendLine("Timing ${stage.name}: ${it} ms") }
+        }
     }
 }
 
@@ -109,6 +115,7 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     private var observationCount = 0
     private var sampleCounts = emptyMap<ForecastWeightParameter, Int>()
     private var preparationFailed = false
+    private val timingsMillis = mutableMapOf<ForecastDiagnosticTiming, Long>()
 
     @Synchronized
     fun start() {
@@ -152,6 +159,7 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
             },
             m4Failed = preparationFailed,
             observationIssues = observationIssueCounts.toMap(),
+            timingsMillis = timingsMillis.toMap(),
         )
         clear()
         return result
@@ -211,6 +219,11 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
         if (active) preparationFailed = true
     }
 
+    @Synchronized
+    override fun refreshTiming(stage: ForecastDiagnosticTiming, elapsedMillis: Long) {
+        if (active) timingsMillis[stage] = elapsedMillis.coerceIn(0L, MAX_DIAGNOSTIC_DURATION_MS)
+    }
+
     private fun increment(current: Int): Int = (current + 1).coerceAtMost(MAX_DIAGNOSTIC_COUNT)
 
     private fun clear() {
@@ -224,5 +237,6 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
         observationCount = 0
         sampleCounts = emptyMap()
         preparationFailed = false
+        timingsMillis.clear()
     }
 }

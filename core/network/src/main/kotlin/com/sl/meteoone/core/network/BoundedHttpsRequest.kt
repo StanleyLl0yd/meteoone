@@ -69,14 +69,24 @@ enum class BoundedHttpsFailureReason {
     INVALID_RESPONSE,
 }
 
+enum class BoundedHttpsIoKind {
+    DNS,
+    CONNECTION,
+    TIMEOUT_OR_INTERRUPTED,
+    TLS,
+    PROTOCOL,
+}
+
 sealed interface BoundedHttpsResult {
     data class Success(val response: BoundedHttpsResponse) : BoundedHttpsResult
 
     data class Failure(
         val reason: BoundedHttpsFailureReason,
         val httpStatus: Int? = null,
+        val ioKind: BoundedHttpsIoKind? = null,
     ) : BoundedHttpsResult {
         init {
+            require(ioKind == null || reason == BoundedHttpsFailureReason.IO)
             require(httpStatus == null || (reason == BoundedHttpsFailureReason.INVALID_RESPONSE && httpStatus in 100..599))
         }
     }

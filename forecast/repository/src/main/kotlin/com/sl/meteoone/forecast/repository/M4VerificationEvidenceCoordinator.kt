@@ -12,6 +12,7 @@ import com.sl.meteoone.forecast.domain.ForecastDiagnosticProbe
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailure
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailureReason
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticStage
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticTiming
 import com.sl.meteoone.forecast.domain.ForecastWeightParameter
 import com.sl.meteoone.forecast.domain.NoOpForecastDiagnosticProbe
 import com.sl.meteoone.forecast.data.execution.ExactRunAcquisitionResult
@@ -31,6 +32,8 @@ import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 private const val M4_TARGET_COMPLETE_RUNS = 14
 private const val M4_MAX_RUNS_PER_REFRESH = 2
@@ -260,31 +263,45 @@ internal class M4ForecastRefreshSource(
     ): ForecastRefreshSourceResult {
         sampleSource.replace(emptyList())
         try {
-            val samples = try {
-                coordinator.prepareSamples(
-                    coordinate = coordinate,
-                    elevationMeters = elevationMeters,
-                    timeZoneId = timeZoneId,
-                    evaluatedAt = generatedAt,
-                )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                diagnostics.m4Failure()
-                emptyList()
-            } catch (_: LinkageError) {
-                diagnostics.m4Failure()
-                emptyList()
+            return coroutineScope {
+                val evidence = async {
+                    timed(ForecastDiagnosticTiming.M4_PREPARATION) {
+                        try {
+                            coordinator.prepareSamples(
+                                coordinate = coordinate,
+                                elevationMeters = elevationMeters,
+                                timeZoneId = timeZoneId,
+                                evaluatedAt = generatedAt,
+                            )
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            diagnostics.m4Failure()
+                            emptyList()
+                        } catch (_: LinkageError) {
+                            diagnostics.m4Failure()
+                            emptyList()
+                        }
+                    }
+                }
+                val combine = timed(ForecastDiagnosticTiming.FORECAST_ACQUISITION) {
+                    delegate.prepareForecast(coordinate, elevationMeters, timeZoneId, generatedAt)
+                }
+                sampleSource.replace(evidence.await())
+                timed(ForecastDiagnosticTiming.FUSION) { combine() }
             }
-            sampleSource.replace(samples)
-            return delegate.forecast(
-                coordinate = coordinate,
-                elevationMeters = elevationMeters,
-                timeZoneId = timeZoneId,
-                generatedAt = generatedAt,
-            )
         } finally {
             sampleSource.replace(emptyList())
+        }
+    }
+
+    private suspend fun <T> timed(stage: ForecastDiagnosticTiming, block: suspend () -> T): T {
+        if (!diagnostics.collecting) return block()
+        val started = System.nanoTime()
+        return try {
+            block()
+        } finally {
+            diagnostics.refreshTiming(stage, (System.nanoTime() - started) / 1_000_000L)
         }
     }
 }
@@ -340,6 +357,11 @@ private fun GhcnhDiagnosticIssue.toForecastDiagnostic(): ForecastDiagnosticFailu
     },
     reason = when (reason) {
         GhcnhDiagnosticReason.IO -> ForecastDiagnosticFailureReason.IO
+        GhcnhDiagnosticReason.IO_DNS -> ForecastDiagnosticFailureReason.IO_DNS
+        GhcnhDiagnosticReason.IO_CONNECTION -> ForecastDiagnosticFailureReason.IO_CONNECTION
+        GhcnhDiagnosticReason.IO_TIMEOUT_OR_INTERRUPTED -> ForecastDiagnosticFailureReason.IO_TIMEOUT_OR_INTERRUPTED
+        GhcnhDiagnosticReason.IO_TLS -> ForecastDiagnosticFailureReason.IO_TLS
+        GhcnhDiagnosticReason.IO_PROTOCOL -> ForecastDiagnosticFailureReason.IO_PROTOCOL
         GhcnhDiagnosticReason.RESPONSE_TOO_LARGE -> ForecastDiagnosticFailureReason.RESPONSE_TOO_LARGE
         GhcnhDiagnosticReason.INVALID_RESPONSE -> ForecastDiagnosticFailureReason.INVALID_RESPONSE
         GhcnhDiagnosticReason.CANCELLED -> ForecastDiagnosticFailureReason.CANCELLED

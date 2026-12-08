@@ -6,6 +6,7 @@ import com.sl.meteoone.forecast.domain.ForecastDiagnosticFallbackReason
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailure
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailureReason
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticStage
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticTiming
 import com.sl.meteoone.forecast.domain.ForecastWeightParameter
 import java.time.Instant
 import kotlin.test.Test
@@ -109,6 +110,26 @@ class ForecastDiagnosticRecorderTest {
         val next = recorder.finish(ForecastRefreshResult.Unavailable, now)
         assertTrue(next.sources.isEmpty())
         assertTrue(next.observationIssues.isEmpty())
+    }
+
+    @Test
+    fun timingsAreOptInBoundedAndClearedBetweenRefreshes() {
+        val recorder = RefreshDiagnosticRecorder()
+        recorder.refreshTiming(ForecastDiagnosticTiming.REFRESH_TOTAL, 250)
+        recorder.start()
+        recorder.refreshTiming(ForecastDiagnosticTiming.M4_PREPARATION, 1100)
+        recorder.refreshTiming(ForecastDiagnosticTiming.FORECAST_ACQUISITION, Long.MAX_VALUE)
+        val report = recorder.finish(ForecastRefreshResult.Updated, now)
+        assertEquals(
+            mapOf(
+                ForecastDiagnosticTiming.M4_PREPARATION to 1100L,
+                ForecastDiagnosticTiming.FORECAST_ACQUISITION to 3_600_000L,
+            ),
+            report.timingsMillis,
+        )
+        assertTrue(report.sanitizedText("0.4.4", "arm64-v8a").contains("Timing M4_PREPARATION: 1100 ms"))
+        recorder.start()
+        assertTrue(recorder.finish(ForecastRefreshResult.Unavailable, now).timingsMillis.isEmpty())
     }
 
     @Test
