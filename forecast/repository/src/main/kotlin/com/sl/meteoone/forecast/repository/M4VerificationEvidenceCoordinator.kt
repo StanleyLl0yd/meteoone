@@ -6,7 +6,9 @@ import com.sl.meteoone.core.database.StoredVerificationForecastRun
 import com.sl.meteoone.core.database.StoredVerificationObservationSeries
 import com.sl.meteoone.core.database.VerificationObservationStore
 import com.sl.meteoone.core.database.VerificationSampleProducer
+import android.database.sqlite.SQLiteException
 import com.sl.meteoone.core.model.ForecastCoordinate
+import com.sl.meteoone.core.model.SourceForecast
 import com.sl.meteoone.core.model.ModelFamily
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticProbe
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailure
@@ -14,6 +16,8 @@ import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailureReason
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticStage
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticTiming
 import com.sl.meteoone.forecast.domain.ForecastWeightParameter
+import com.sl.meteoone.forecast.domain.M4DiagnosticStage
+import com.sl.meteoone.forecast.domain.M4DiagnosticFailureKind
 import com.sl.meteoone.forecast.domain.NoOpForecastDiagnosticProbe
 import com.sl.meteoone.forecast.data.execution.ExactRunAcquisitionResult
 import com.sl.meteoone.forecast.data.execution.ExactRunForecastAcquirer
@@ -28,6 +32,7 @@ import com.sl.meteoone.verification.data.ghcnh.GhcnhStationCandidateRanker
 import com.sl.meteoone.verification.data.ghcnh.GhcnhStationCandidateSource
 import com.sl.meteoone.verification.data.ghcnh.GhcnhStationCandidatesResult
 import com.sl.meteoone.verification.domain.VerificationSample
+import java.io.IOException
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
@@ -98,12 +103,16 @@ internal class M4VerificationEvidenceCoordinator(
         evaluatedAt: Instant,
     ): List<VerificationSample> {
         val fromInclusive = evaluatedAt.minus(M4_SAMPLE_WINDOW)
+        diagnostics.m4Stage(M4DiagnosticStage.HISTORY_READ)
         var history = historyStore.readSince(coordinate, fromInclusive)
+        diagnostics.m4StoredRuns(history.size)
+        diagnostics.m4Stage(M4DiagnosticStage.RUN_PLANNING)
         val runsToAcquire = planRunsToAcquire(history, evaluatedAt)
         val attemptedRunAcquisition = runsToAcquire.isNotEmpty()
         diagnostics.m4RunAcquisition(attemptedRunAcquisition)
 
         if (attemptedRunAcquisition) {
+            diagnostics.m4Stage(M4DiagnosticStage.EXACT_RUN_ACQUISITION)
             val acquired = exactRunSource.acquire(
                 coordinate = coordinate,
                 elevationMeters = elevationMeters,
@@ -111,14 +120,25 @@ internal class M4VerificationEvidenceCoordinator(
                 modelRuns = runsToAcquire,
                 capturedAt = evaluatedAt,
             )
+            diagnostics.m4Stage(M4DiagnosticStage.HISTORY_ARCHIVE)
+            val newForecasts = acquired.forecasts.filterNot { forecast ->
+                history.any { stored -> stored.covers(forecast) }
+            }
+            diagnostics.m4RunResults(
+                acquired = acquired.forecasts.size,
+                failed = acquired.failedSources.size,
+                retained = acquired.forecasts.size - newForecasts.size,
+            )
             historyStore.archive(
                 coordinate = coordinate,
-                forecasts = acquired.forecasts,
+                forecasts = newForecasts,
             )
+            diagnostics.m4Stage(M4DiagnosticStage.HISTORY_REREAD)
             history = historyStore.readSince(coordinate, fromInclusive)
+            diagnostics.m4StoredRuns(history.size)
         }
-        diagnostics.m4StoredRuns(history.size)
 
+        diagnostics.m4Stage(M4DiagnosticStage.OBSERVATION_READ)
         var observations = readBestStoredSeries(
             coordinate = coordinate,
             elevationMeters = elevationMeters,
@@ -147,6 +167,13 @@ internal class M4VerificationEvidenceCoordinator(
             diagnostics.m4Evidence(observationCount = 0, samples = emptyMap())
             return emptyList()
         }
+        val observationCount = if (diagnostics.collecting) {
+            selectedObservations.surfaceObservations.size + selectedObservations.precipitationObservations.size
+        } else 0
+        if (diagnostics.collecting) {
+            diagnostics.m4Evidence(observationCount, emptyMap())
+        }
+        diagnostics.m4Stage(M4DiagnosticStage.SAMPLE_MATCHING)
         val samples = history.flatMap { run ->
             sampleProducer.produce(
                 forecast = run,
@@ -154,8 +181,6 @@ internal class M4VerificationEvidenceCoordinator(
             )
         }
         if (diagnostics.collecting) {
-            val observationCount = selectedObservations.surfaceObservations.size +
-                selectedObservations.precipitationObservations.size
             diagnostics.m4Evidence(
                 observationCount = observationCount,
                 samples = samples.groupingBy { sample ->
@@ -206,12 +231,14 @@ internal class M4VerificationEvidenceCoordinator(
         endExclusive: Instant,
     ): StoredVerificationObservationSeries? {
         if (!startInclusive.isBefore(endExclusive)) return null
+        diagnostics.m4Stage(M4DiagnosticStage.STATION_ACQUISITION)
         val candidates = when (
             val result = stationCandidateSource.candidates(coordinate, elevationMeters)
         ) {
             is GhcnhStationCandidatesResult.Available -> result.candidates
             GhcnhStationCandidatesResult.Unavailable -> return null
         }
+        diagnostics.m4Stage(M4DiagnosticStage.OBSERVATION_ACQUISITION)
         val series = when (
             val result = observationSource.observations(
                 candidates = candidates,
@@ -223,6 +250,7 @@ internal class M4VerificationEvidenceCoordinator(
             GhcnhObservationsResult.Unavailable -> return null
         }
 
+        diagnostics.m4Stage(M4DiagnosticStage.OBSERVATION_ARCHIVE)
         observationStore.archive(
             station = series.station,
             surfaceObservations = series.surfaceObservations,
@@ -275,11 +303,11 @@ internal class M4ForecastRefreshSource(
                             )
                         } catch (cancelled: CancellationException) {
                             throw cancelled
-                        } catch (_: Exception) {
-                            diagnostics.m4Failure()
+                        } catch (error: Exception) {
+                            diagnostics.m4Failure(error.toM4FailureKind())
                             emptyList()
                         } catch (_: LinkageError) {
-                            diagnostics.m4Failure()
+                            diagnostics.m4Failure(M4DiagnosticFailureKind.LINKAGE)
                             emptyList()
                         }
                     }
@@ -372,6 +400,23 @@ private fun GhcnhDiagnosticIssue.toForecastDiagnostic(): ForecastDiagnosticFailu
     },
     httpStatus = httpStatus,
 )
+
+private fun Exception.toM4FailureKind(): M4DiagnosticFailureKind = when (this) {
+    is SQLiteException -> M4DiagnosticFailureKind.DATABASE
+    is IllegalArgumentException -> M4DiagnosticFailureKind.INVALID_ARGUMENT
+    is IllegalStateException -> M4DiagnosticFailureKind.INVALID_STATE
+    is IOException -> M4DiagnosticFailureKind.IO
+    is SecurityException -> M4DiagnosticFailureKind.SECURITY
+    else -> M4DiagnosticFailureKind.UNEXPECTED
+}
+
+private fun StoredVerificationForecastRun.covers(forecast: SourceForecast): Boolean {
+    if (provider != forecast.origin.provider || modelFamily != forecast.origin.modelFamily ||
+        modelRun != forecast.origin.modelRun
+    ) return false
+    val validTimes = hourly.mapTo(hashSetOf()) { it.validTime }
+    return forecast.hourly.all { it.time in validTimes }
+}
 
 private fun planRunsToAcquire(
     history: List<StoredVerificationForecastRun>,

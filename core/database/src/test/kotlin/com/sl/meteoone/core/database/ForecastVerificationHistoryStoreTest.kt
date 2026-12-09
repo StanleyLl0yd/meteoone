@@ -165,6 +165,28 @@ class ForecastVerificationHistoryStoreTest {
     }
 
     @Test
+    fun conflictingRetryRollsBackNewRunsInTheSameBatch() : Unit = runBlocking {
+        val run = Instant.parse("2026-09-15T00:00:00Z")
+        val nextRun = run.plus(Duration.ofDays(1))
+        val valid = run.plus(Duration.ofHours(6))
+        val store = store()
+        store.archive(coordinate, listOf(source(run, listOf(weather(valid, 7.0)))))
+        assertFailsWith<IllegalStateException> {
+            store.archive(coordinate, listOf(
+                source(nextRun, listOf(weather(nextRun.plus(Duration.ofHours(6)), 8.0))),
+                source(run, listOf(weather(valid, 99.0))),
+            ))
+        }
+        val restored = store.readSince(coordinate, run).single()
+        assertEquals(run, restored.modelRun)
+        assertEquals(7.0, restored.hourly.single().temperatureC)
+        store.archive(coordinate, listOf(
+            source(nextRun, listOf(weather(nextRun.plus(Duration.ofHours(6)), 8.0))),
+        ))
+        assertEquals(2, store.readSince(coordinate, run).size)
+    }
+
+    @Test
     fun sourceWithoutModelRunIsSkippedWithoutInventingLead() : Unit = runBlocking {
         val source = source(
             modelRun = null,
