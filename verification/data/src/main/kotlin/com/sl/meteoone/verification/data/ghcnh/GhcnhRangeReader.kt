@@ -112,7 +112,7 @@ internal class GhcnhRangeReader(
 
     private fun checkDeadline(started: Long) {
         if (System.nanoTime() - started > TimeUnit.SECONDS.toNanos(45)) {
-            throw GhcnhRangeFailure(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.YEAR_DOWNLOAD, GhcnhDiagnosticReason.IO))
+            throw GhcnhRangeFailure(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.YEAR_DOWNLOAD, GhcnhDiagnosticReason.IO_TIMEOUT_OR_INTERRUPTED))
         }
     }
 

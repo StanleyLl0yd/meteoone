@@ -10,13 +10,14 @@ internal const val GHCNH_STATION_LIST_PATH =
 internal data class GhcnhStationListRequest(
     val uri: URI,
     val maxResponseBytes: Long = GHCNH_STATION_LIST_MAX_RESPONSE_BYTES,
+    val endpoint: GhcnhEndpoint = GhcnhEndpoint.NCEI,
 ) {
     init {
         require(uri.scheme.equals("https", ignoreCase = true)) {
             "GHCNh station-list requests must use HTTPS"
         }
-        require(uri.host == GHCNH_HOST) {
-            "GHCNh station-list request host must be $GHCNH_HOST"
+        require(uri.host == endpoint.host) {
+            "GHCNh station-list request host must match its endpoint"
         }
         require(uri.port == -1 || uri.port == 443) {
             "GHCNh station-list requests must use the default HTTPS port"
@@ -24,7 +25,7 @@ internal data class GhcnhStationListRequest(
         require(uri.userInfo == null) {
             "GHCNh station-list requests must not contain user info"
         }
-        require(uri.path == GHCNH_STATION_LIST_PATH) {
+        require(uri.rawPath == "${endpoint.root}/doc/ghcnh-station-list.txt") {
             "GHCNh station-list request path must be $GHCNH_STATION_LIST_PATH"
         }
         require(uri.rawQuery == null) {
@@ -40,8 +41,9 @@ internal data class GhcnhStationListRequest(
 }
 
 internal object GhcnhStationListRequestPlanner {
-    private const val URL = "https://$GHCNH_HOST$GHCNH_STATION_LIST_PATH"
-
-    fun plan(): GhcnhStationListRequest =
-        GhcnhStationListRequest(uri = URI.create(URL))
+    fun plan(endpoint: GhcnhEndpoint = GhcnhEndpoint.NCEI): GhcnhStationListRequest =
+        GhcnhStationListRequest(
+            uri = URI.create("https://${endpoint.host}${endpoint.root}/doc/ghcnh-station-list.txt"),
+            endpoint = endpoint,
+        )
 }
