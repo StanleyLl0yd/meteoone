@@ -8,6 +8,8 @@ import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailureReason
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticStage
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticTiming
 import com.sl.meteoone.forecast.domain.ForecastWeightParameter
+import com.sl.meteoone.forecast.domain.M4DiagnosticStage
+import com.sl.meteoone.forecast.domain.M4DiagnosticFailureKind
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -130,6 +132,31 @@ class ForecastDiagnosticRecorderTest {
         assertTrue(report.sanitizedText("0.4.4", "arm64-v8a").contains("Timing M4_PREPARATION: 1100 ms"))
         recorder.start()
         assertTrue(recorder.finish(ForecastRefreshResult.Unavailable, now).timingsMillis.isEmpty())
+    }
+
+    @Test
+    fun m4StageAndKindAreOptInBoundedAndReset() {
+        val recorder = RefreshDiagnosticRecorder()
+        recorder.m4Stage(M4DiagnosticStage.OBSERVATION_ARCHIVE)
+        recorder.m4Failure(M4DiagnosticFailureKind.IO)
+        recorder.start()
+        recorder.m4RunResults(Int.MAX_VALUE, -1, 2)
+        recorder.m4Stage(M4DiagnosticStage.HISTORY_ARCHIVE)
+        recorder.m4Failure(M4DiagnosticFailureKind.INVALID_STATE)
+        recorder.m4Stage(M4DiagnosticStage.OBSERVATION_ARCHIVE)
+        recorder.m4Failure(M4DiagnosticFailureKind.IO)
+        val report = recorder.finish(ForecastRefreshResult.Updated, now)
+        assertEquals(ForecastM4RunResults(10_000, 0, 2), report.m4RunResults)
+        assertEquals(M4DiagnosticStage.HISTORY_ARCHIVE, report.m4FailureStage)
+        assertEquals(M4DiagnosticFailureKind.INVALID_STATE, report.m4FailureKind)
+        assertTrue(report.sanitizedText("0.4.5", "arm64-v8a")
+            .contains("M4 failure: stage=HISTORY_ARCHIVE kind=INVALID_STATE"))
+        recorder.start()
+        val next = recorder.finish(ForecastRefreshResult.Updated, now)
+        assertFalse(next.m4Failed)
+        assertEquals(null, next.m4FailureStage)
+        assertEquals(null, next.m4FailureKind)
+        assertEquals(null, next.m4RunResults)
     }
 
     @Test

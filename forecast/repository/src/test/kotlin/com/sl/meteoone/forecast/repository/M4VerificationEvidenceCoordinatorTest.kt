@@ -16,6 +16,8 @@ import com.sl.meteoone.core.model.HourlyWeatherPoint
 import com.sl.meteoone.core.model.ModelFamily
 import com.sl.meteoone.core.model.SourceForecast
 import com.sl.meteoone.forecast.data.execution.ExactRunAcquisitionResult
+import com.sl.meteoone.forecast.domain.M4DiagnosticStage
+import com.sl.meteoone.forecast.domain.M4DiagnosticFailureKind
 import com.sl.meteoone.verification.data.ghcnh.GHCNH_SOURCE_ID
 import com.sl.meteoone.verification.data.ghcnh.GhcnhObservationSeries
 import com.sl.meteoone.verification.data.ghcnh.GhcnhObservationsResult
@@ -109,6 +111,100 @@ class M4VerificationEvidenceCoordinatorTest {
         assertEquals(1, history.archiveCalls)
         assertEquals(6, producer.producedForecasts.size)
         assertEquals(0, observations.archiveCalls)
+    }
+
+    @Test
+    fun partialDateRetryKeepsFirstCaptureAndArchivesMissingModels() = runBlocking {
+        val run = Instant.parse("2026-09-21T00:00:00Z")
+        val existing = storedRun(ModelFamily.NOAA_GFS, run)
+        val backingHistory = FakeHistoryStore(initial = listOf(existing))
+        val history = object : ForecastVerificationHistoryStore by backingHistory {
+            override suspend fun archive(
+                coordinate: ForecastCoordinate,
+                forecasts: List<SourceForecast>,
+            ): ForecastVerificationArchiveResult {
+                check(forecasts.none {
+                    it.origin.modelFamily == existing.modelFamily && it.origin.modelRun == run
+                }) { "Immutable archive conflict" }
+                return backingHistory.archive(coordinate, forecasts)
+            }
+        }
+        val observations = FakeObservationStore(initial = listOf(
+            StoredVerificationObservationSeries(
+                station, listOf(surface(station, evaluatedAt.minusSeconds(3600))), emptyList(),
+            ),
+        ))
+        val recorder = RefreshDiagnosticRecorder()
+        val producer = RecordingSampleProducer()
+        val coordinator = M4VerificationEvidenceCoordinator(
+            historyStore = history,
+            observationStore = observations,
+            exactRunSource = M4ExactRunSource { _, _, _, runs, capturedAt ->
+                ExactRunAcquisitionResult(
+                    forecasts = runs.flatMap { requested ->
+                        M4_MODEL_TEST_FAMILIES.map { family ->
+                            sourceForecast(family, requested, capturedAt)
+                        }
+                    }.map { forecast ->
+                        if (forecast.origin.modelFamily == existing.modelFamily && forecast.origin.modelRun == run) {
+                            forecast.copy(hourly = forecast.hourly.map { it.copy(temperatureC = 99.0) })
+                        } else forecast
+                    },
+                    failedSources = emptyList(),
+                )
+            },
+            stationCandidateSource = M4StationCandidateSource { _, _ -> error("Unexpected catalog request") },
+            observationSource = M4ObservationSource { _, _, _ -> error("Unexpected observation request") },
+            sampleProducer = producer,
+            diagnostics = recorder,
+        )
+        recorder.start()
+        coordinator.prepareSamples(coordinate, 12, "UTC", evaluatedAt)
+        val report = recorder.finish(ForecastRefreshResult.Updated, evaluatedAt)
+        assertEquals(ForecastM4RunResults(6, 0, 1), report.m4RunResults)
+        assertEquals(6, report.storedRuns)
+        assertEquals(existing, producer.producedForecasts.single {
+            it.modelRun == run && it.modelFamily == existing.modelFamily
+        })
+        assertEquals(6, producer.producedForecasts.size)
+    }
+
+    @Test
+    fun archiveFailurePreservesKnownHistoryCountAndReportsOnlyStageAndKind() = runBlocking {
+        val run = Instant.parse("2026-09-21T00:00:00Z")
+        val backingHistory = FakeHistoryStore(initial = listOf(storedRun(ModelFamily.NOAA_GFS, run)))
+        val history = object : ForecastVerificationHistoryStore by backingHistory {
+            override suspend fun archive(
+                coordinate: ForecastCoordinate,
+                forecasts: List<SourceForecast>,
+            ): ForecastVerificationArchiveResult = error("private path and station data")
+        }
+        val recorder = RefreshDiagnosticRecorder()
+        val coordinator = M4VerificationEvidenceCoordinator(
+            historyStore = history,
+            observationStore = FakeObservationStore(),
+            exactRunSource = M4ExactRunSource { _, _, _, _, capturedAt ->
+                ExactRunAcquisitionResult(listOf(sourceForecast(ModelFamily.DWD_ICON, run, capturedAt)), emptyList())
+            },
+            stationCandidateSource = M4StationCandidateSource { _, _ -> error("Unexpected catalog request") },
+            observationSource = M4ObservationSource { _, _, _ -> error("Unexpected observation request") },
+            diagnostics = recorder,
+        )
+        val source = M4ForecastRefreshSource(
+            coordinator = coordinator,
+            sampleSource = RefreshScopedVerificationWeightSampleSource(),
+            delegate = ForecastRefreshSource { _, _, _, _ -> ForecastRefreshSourceResult.Unavailable },
+            diagnostics = recorder,
+        )
+        recorder.start()
+        source.forecast(coordinate, 12, "UTC", evaluatedAt)
+        val report = recorder.finish(ForecastRefreshResult.Unavailable, evaluatedAt)
+        assertTrue(report.m4Failed)
+        assertEquals(1, report.storedRuns)
+        assertEquals(ForecastM4RunResults(1, 0, 0), report.m4RunResults)
+        assertEquals(M4DiagnosticStage.HISTORY_ARCHIVE, report.m4FailureStage)
+        assertEquals(M4DiagnosticFailureKind.INVALID_STATE, report.m4FailureKind)
+        assertTrue(!report.sanitizedText("0.4.5", "arm64-v8a").contains("private path"))
     }
 
     @Test

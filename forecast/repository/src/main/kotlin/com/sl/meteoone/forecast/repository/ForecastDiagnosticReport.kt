@@ -7,6 +7,8 @@ import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailure
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticProbe
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticTiming
 import com.sl.meteoone.forecast.domain.ForecastWeightParameter
+import com.sl.meteoone.forecast.domain.M4DiagnosticStage
+import com.sl.meteoone.forecast.domain.M4DiagnosticFailureKind
 import java.time.Instant
 
 private const val MAX_DIAGNOSTIC_COUNT = 10_000
@@ -35,6 +37,12 @@ data class ForecastDiagnosticWeight(
     val count: Int,
 )
 
+data class ForecastM4RunResults(
+    val acquired: Int,
+    val failed: Int,
+    val retained: Int,
+)
+
 data class ForecastDiagnosticReport(
     val capturedAt: Instant,
     val refreshOutcome: ForecastRefreshResult,
@@ -47,6 +55,9 @@ data class ForecastDiagnosticReport(
     val m4Failed: Boolean,
     val observationIssues: Map<ForecastDiagnosticFailure, Int> = emptyMap(),
     val timingsMillis: Map<ForecastDiagnosticTiming, Long> = emptyMap(),
+    val m4RunResults: ForecastM4RunResults? = null,
+    val m4FailureStage: M4DiagnosticStage? = null,
+    val m4FailureKind: M4DiagnosticFailureKind? = null,
 ) {
     /** Strict field allowlist: no coordinates, station IDs, paths, URLs or network exceptions. */
     fun sanitizedText(version: String, abi: String): String = buildString {
@@ -74,6 +85,9 @@ data class ForecastDiagnosticReport(
             )
         }
         appendLine("M4 exact run attempted: $exactRunAcquisitionAttempted")
+        m4RunResults?.let {
+            appendLine("M4 exact run results: acquired=${it.acquired} failed=${it.failed} retained=${it.retained}")
+        }
         appendLine("M4 stored runs: $storedRuns")
         appendLine("M4 GHCNh observations: $ghcnhObservations")
         observationIssues.forEach { (issue, count) ->
@@ -90,6 +104,9 @@ data class ForecastDiagnosticReport(
             )
         }
         appendLine("M4 preparation failed: $m4Failed")
+        if (m4Failed) {
+            appendLine("M4 failure: stage=${m4FailureStage?.name ?: "UNKNOWN"} kind=${m4FailureKind?.name ?: "UNKNOWN"}")
+        }
         ForecastDiagnosticTiming.entries.forEach { stage ->
             timingsMillis[stage]?.let { appendLine("Timing ${stage.name}: ${it} ms") }
         }
@@ -115,6 +132,9 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     private var observationCount = 0
     private var sampleCounts = emptyMap<ForecastWeightParameter, Int>()
     private var preparationFailed = false
+    private var m4CurrentStage: M4DiagnosticStage? = null
+    private var failureKind: M4DiagnosticFailureKind? = null
+    private var runResults: ForecastM4RunResults? = null
     private val timingsMillis = mutableMapOf<ForecastDiagnosticTiming, Long>()
 
     @Synchronized
@@ -160,6 +180,9 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
             m4Failed = preparationFailed,
             observationIssues = observationIssueCounts.toMap(),
             timingsMillis = timingsMillis.toMap(),
+            m4RunResults = runResults,
+            m4FailureStage = m4CurrentStage.takeIf { preparationFailed },
+            m4FailureKind = failureKind,
         )
         clear()
         return result
@@ -215,8 +238,26 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     }
 
     @Synchronized
-    override fun m4Failure() {
-        if (active) preparationFailed = true
+    override fun m4Stage(stage: M4DiagnosticStage) {
+        if (active && !preparationFailed) m4CurrentStage = stage
+    }
+
+    @Synchronized
+    override fun m4RunResults(acquired: Int, failed: Int, retained: Int) {
+        if (!active) return
+        runResults = ForecastM4RunResults(
+            acquired.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
+            failed.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
+            retained.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
+        )
+    }
+
+    @Synchronized
+    override fun m4Failure(kind: M4DiagnosticFailureKind) {
+        if (active && !preparationFailed) {
+            preparationFailed = true
+            failureKind = kind
+        }
     }
 
     @Synchronized
@@ -237,6 +278,9 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
         observationCount = 0
         sampleCounts = emptyMap()
         preparationFailed = false
+        m4CurrentStage = null
+        failureKind = null
+        runResults = null
         timingsMillis.clear()
     }
 }

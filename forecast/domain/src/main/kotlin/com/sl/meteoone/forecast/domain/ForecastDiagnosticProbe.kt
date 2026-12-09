@@ -21,11 +21,36 @@ interface ForecastDiagnosticProbe {
     fun m4RunAcquisition(attempted: Boolean) {}
     fun m4StoredRuns(count: Int) {}
     fun m4Evidence(observationCount: Int, samples: Map<ForecastWeightParameter, Int>) {}
-    fun m4Failure() {}
+    fun m4Stage(stage: M4DiagnosticStage) {}
+    fun m4RunResults(acquired: Int, failed: Int, retained: Int) {}
+    fun m4Failure(kind: M4DiagnosticFailureKind = M4DiagnosticFailureKind.UNEXPECTED) {}
     fun refreshTiming(stage: ForecastDiagnosticTiming, elapsedMillis: Long) {}
 }
 
 object NoOpForecastDiagnosticProbe : ForecastDiagnosticProbe
+
+enum class M4DiagnosticStage {
+    HISTORY_READ,
+    RUN_PLANNING,
+    EXACT_RUN_ACQUISITION,
+    HISTORY_ARCHIVE,
+    HISTORY_REREAD,
+    OBSERVATION_READ,
+    STATION_ACQUISITION,
+    OBSERVATION_ACQUISITION,
+    OBSERVATION_ARCHIVE,
+    SAMPLE_MATCHING,
+}
+
+enum class M4DiagnosticFailureKind {
+    INVALID_ARGUMENT,
+    INVALID_STATE,
+    DATABASE,
+    IO,
+    SECURITY,
+    LINKAGE,
+    UNEXPECTED,
+}
 
 enum class ForecastDiagnosticTiming {
     M4_PREPARATION,
