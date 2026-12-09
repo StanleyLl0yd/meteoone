@@ -26,7 +26,7 @@ internal data class GhcnhStationListRequest(
             "GHCNh station-list requests must not contain user info"
         }
         require(uri.rawPath == "${endpoint.root}/doc/ghcnh-station-list.txt") {
-            "GHCNh station-list request path must be $GHCNH_STATION_LIST_PATH"
+            "GHCNh station-list request path must match its endpoint"
         }
         require(uri.rawQuery == null) {
             "GHCNh station-list requests must not contain a query"

@@ -16,6 +16,6 @@ internal fun GhcnhDiagnosticIssue.canFailOver(catalog: Boolean = false): Boolean
         GhcnhDiagnosticReason.IO_TLS,
         GhcnhDiagnosticReason.IO_PROTOCOL -> true
         GhcnhDiagnosticReason.HTTP_STATUS ->
-            httpStatus == 408 || httpStatus in 500..599 || (catalog && httpStatus == 404)
+            httpStatus == 408 || (httpStatus != null && httpStatus in 500..599) || (catalog && httpStatus == 404)
         else -> false
     }
