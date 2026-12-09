@@ -28,7 +28,7 @@ Android backup is disabled for the application. Clearing MeteoOne's app storage 
 
 ## Network requests and weather providers
 
-MeteoOne obtains forecast data over HTTPS from weather-data services, including Open-Meteo and direct official-source paths for NOAA/NCEP GFS, ECMWF IFS Open Data, and DWD ICON Open Data. M4 also retrieves public surface-station observations over HTTPS from NOAA/NCEI Global Historical Climatology Network hourly (GHCNh) for on-device forecast verification.
+MeteoOne obtains forecast data over HTTPS from weather-data services, including Open-Meteo and direct official-source paths for NOAA/NCEP GFS, ECMWF IFS Open Data, and DWD ICON Open Data. M4 also retrieves public surface-station observations over HTTPS from NOAA/NCEI Global Historical Climatology Network hourly (GHCNh), including NOAA's public Open Data Dissemination archive hosted on AWS, for on-device forecast verification.
 
 Where a forecast-provider request needs a location, MeteoOne may send the privacy-reduced forecast-grid coordinate and related forecast request parameters. MeteoOne does not send the raw device latitude or longitude to forecast providers. GHCNh station selection is performed locally against the privacy-reduced coordinate; GHCNh data requests identify public stations/years rather than sending the device coordinate.
 
@@ -91,7 +91,7 @@ MeteoOne хранит минимальный набор данных, необх
 
 ## Сетевые запросы и поставщики погодных данных
 
-MeteoOne получает прогнозы по HTTPS от погодных сервисов, включая Open-Meteo и прямые официальные источники NOAA/NCEP GFS, ECMWF IFS Open Data и DWD ICON Open Data. M4 также получает по HTTPS публичные станционные наблюдения NOAA/NCEI Global Historical Climatology Network hourly (GHCNh) для локальной проверки прогноза.
+MeteoOne получает прогнозы по HTTPS от погодных сервисов, включая Open-Meteo и прямые официальные источники NOAA/NCEP GFS, ECMWF IFS Open Data и DWD ICON Open Data. M4 также получает по HTTPS публичные станционные наблюдения NOAA/NCEI Global Historical Climatology Network hourly (GHCNh), в том числе из официального публичного архива NOAA Open Data Dissemination на AWS, для локальной проверки прогноза.
 
 Если запрос к поставщику прогноза требует местоположение, MeteoOne может передавать координату сетки прогноза с пониженной точностью и связанные параметры запроса. Исходные широта и долгота устройства поставщикам прогноза не передаются. Выбор станции GHCNh выполняется локально по координате с пониженной точностью; запросы данных GHCNh указывают публичную станцию и год, а не координату устройства.
 

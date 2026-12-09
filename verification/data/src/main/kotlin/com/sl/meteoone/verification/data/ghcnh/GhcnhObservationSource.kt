@@ -13,20 +13,48 @@ import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
 
+internal const val GHCNH_CANDIDATE_POOL_SIZE = 20
 private const val MAX_OBSERVATION_CANDIDATES = 5
+private const val MAX_MISSING_YEARS = 256
+private val MISSING_YEAR_TTL: Duration = Duration.ofHours(1)
 private val MAX_OBSERVATION_WINDOW: Duration = Duration.ofDays(180)
 
 class GhcnhObservationSource internal constructor(
     private val transport: BoundedHttpsTransport,
     private val onIssue: (GhcnhDiagnosticIssue) -> Unit = {},
+    private val endpoints: List<GhcnhEndpoint> = listOf(GhcnhEndpoint.NCEI),
+    private val now: () -> Instant = Instant::now,
 ) {
+    init {
+        require(endpoints.isNotEmpty() && endpoints.size == endpoints.distinct().size)
+    }
+
+    private val missingYears = linkedMapOf<Pair<String, Int>, Instant>()
+
+    @Synchronized
+    private fun recentlyMissing(stationId: String, year: Int, at: Instant): Boolean {
+        val key = stationId to year
+        val recorded = missingYears[key] ?: return false
+        if (!at.isBefore(recorded) && at.isBefore(recorded.plus(MISSING_YEAR_TTL))) return true
+        missingYears.remove(key)
+        return false
+    }
+
+    @Synchronized
+    private fun rememberMissing(stationId: String, year: Int) {
+        val key = stationId to year
+        missingYears.remove(key)
+        if (missingYears.size >= MAX_MISSING_YEARS) missingYears.remove(missingYears.keys.first())
+        missingYears[key] = now()
+    }
+
     fun observations(
         candidates: List<GhcnhStationCandidate>,
         startInclusive: Instant,
         endExclusive: Instant,
     ): GhcnhObservationsResult {
-        require(candidates.size <= MAX_OBSERVATION_CANDIDATES) {
-            "GHCNh observation candidate count exceeds the production fallback bound"
+        require(candidates.size <= GHCNH_CANDIDATE_POOL_SIZE) {
+            "GHCNh observation candidate pool exceeds the production fallback bound"
         }
         require(candidates.map { it.station.stationId }.distinct().size == candidates.size) {
             "GHCNh observation candidates must have unique station ids"
@@ -40,10 +68,22 @@ class GhcnhObservationSource internal constructor(
         if (candidates.isEmpty()) return GhcnhObservationsResult.Unavailable
 
         val years = requestedYears(startInclusive, endExclusive)
-        candidates.forEach { candidate ->
+        val current = now()
+        var attempted = 0
+        for (candidate in candidates) {
+            if (attempted >= MAX_OBSERVATION_CANDIDATES) break
+            val pendingYears = years.filterNot { year ->
+                recentlyMissing(candidate.station.stationId, year, current).also { missing ->
+                    if (missing) onIssue(GhcnhDiagnosticIssue(
+                        GhcnhDiagnosticStage.YEAR_DOWNLOAD, GhcnhDiagnosticReason.RECENTLY_MISSING,
+                    ))
+                }
+            }
+            if (pendingYears.isEmpty()) continue
+            attempted += 1
             val raw = ArrayList<GhcnhRawObservation>()
             var parsedYear = false
-            years.forEach { year ->
+            pendingYears.forEach { year ->
                 fetchYear(candidate.station.stationId, year, startInclusive, endExclusive)?.let {
                     parsedYear = true
                     raw.addAll(it)
@@ -76,7 +116,33 @@ class GhcnhObservationSource internal constructor(
         startInclusive: Instant,
         endExclusive: Instant,
     ): List<GhcnhRawObservation>? {
-        val request = GhcnhObservationRequestPlanner.plan(stationId, year)
+        for (endpoint in endpoints) {
+            val request = GhcnhObservationRequestPlanner.plan(stationId, year, endpoint)
+            when (val result = fetchYearFrom(request, startInclusive, endExclusive)) {
+                is YearResult.Available -> return result.rows
+                is YearResult.Unavailable -> {
+                    val issue = result.issue
+                    onIssue(issue.copy(endpoint = endpoint))
+                    if (issue.stage == GhcnhDiagnosticStage.YEAR_DOWNLOAD && issue.httpStatus == 404) {
+                        rememberMissing(stationId, year)
+                    }
+                    if (issue.stage != GhcnhDiagnosticStage.YEAR_DOWNLOAD || !issue.canFailOver()) break
+                }
+            }
+        }
+        return null
+    }
+
+    private sealed interface YearResult {
+        data class Available(val rows: List<GhcnhRawObservation>) : YearResult
+        data class Unavailable(val issue: GhcnhDiagnosticIssue) : YearResult
+    }
+
+    private fun fetchYearFrom(
+        request: GhcnhObservationRequest,
+        startInclusive: Instant,
+        endExclusive: Instant,
+    ): YearResult {
         val response = when (
             val result = transport.newCall(
                 BoundedHttpsRequest(
@@ -87,21 +153,19 @@ class GhcnhObservationSource internal constructor(
         ) {
             is BoundedHttpsResult.Failure -> {
                 if (result.reason == BoundedHttpsFailureReason.RESPONSE_TOO_LARGE) {
-                    return parseYear(stationId, year, startInclusive, endExclusive) {
+                    return parseYear(request.stationId, request.year, startInclusive, endExclusive) {
                         GhcnhRangeReader(transport).lines(request)
                     }
                 }
-                onIssue(result.toGhcnhIssue(GhcnhDiagnosticStage.YEAR_DOWNLOAD))
-                return null
+                return YearResult.Unavailable(result.toGhcnhIssue(GhcnhDiagnosticStage.YEAR_DOWNLOAD))
             }
             is BoundedHttpsResult.Success -> result.response
         }
         if (response.statusCode != 200) {
-            onIssue(ghcnhHttpIssue(GhcnhDiagnosticStage.YEAR_DOWNLOAD, response.statusCode))
-            return null
+            return YearResult.Unavailable(ghcnhHttpIssue(GhcnhDiagnosticStage.YEAR_DOWNLOAD, response.statusCode))
         }
 
-        return parseYear(stationId, year, startInclusive, endExclusive) {
+        return parseYear(request.stationId, request.year, startInclusive, endExclusive) {
             decodeObservationUtf8(response.body).lineSequence()
         }
     }
@@ -112,29 +176,26 @@ class GhcnhObservationSource internal constructor(
         startInclusive: Instant,
         endExclusive: Instant,
         lines: () -> Sequence<String>,
-    ): List<GhcnhRawObservation>? = try {
-        GhcnhObservationParser.parseLines(
+    ): YearResult = try {
+        YearResult.Available(GhcnhObservationParser.parseLines(
             lines = lines(),
             expectedStationId = stationId,
             expectedYear = year,
             retain = { !it.isBefore(startInclusive) && it.isBefore(endExclusive) },
-        )
+        ))
     } catch (failure: GhcnhRangeFailure) {
-        onIssue(failure.issue)
-        null
+        YearResult.Unavailable(failure.issue)
     } catch (_: IllegalArgumentException) {
-        onIssue(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.YEAR_PARSE, GhcnhDiagnosticReason.INVALID_DATA))
-        null
+        YearResult.Unavailable(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.YEAR_PARSE, GhcnhDiagnosticReason.INVALID_DATA))
     } catch (_: CharacterCodingException) {
-        onIssue(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.YEAR_PARSE, GhcnhDiagnosticReason.INVALID_DATA))
-        null
+        YearResult.Unavailable(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.YEAR_PARSE, GhcnhDiagnosticReason.INVALID_DATA))
     }
 
     companion object {
         // Used by the Android repository's production verification composition.
         @Suppress("unused")
         fun default(onIssue: (GhcnhDiagnosticIssue) -> Unit = {}): GhcnhObservationSource =
-            GhcnhObservationSource(DefaultBoundedHttpsTransport(), onIssue = onIssue)
+            GhcnhObservationSource(DefaultBoundedHttpsTransport(), onIssue = onIssue, endpoints = GHCNH_PRODUCTION_ENDPOINTS)
     }
 }
 

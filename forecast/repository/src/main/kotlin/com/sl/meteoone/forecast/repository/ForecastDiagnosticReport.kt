@@ -114,7 +114,8 @@ data class ForecastDiagnosticReport(
 }
 
 private fun ForecastDiagnosticFailure.sanitizedFields(): String =
-    "stage=${stage.name} reason=${reason.name}" + (httpStatus?.let { " httpStatus=$it" } ?: "")
+    "stage=${stage.name} reason=${reason.name}" + (httpStatus?.let { " httpStatus=$it" } ?: "") +
+        (observationEndpoint?.let { " endpoint=${it.name}" } ?: "")
 
 /** All state exists only during the user's one explicit diagnostic refresh. */
 internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {

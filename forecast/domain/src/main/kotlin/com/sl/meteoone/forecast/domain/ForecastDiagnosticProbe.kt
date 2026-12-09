@@ -109,12 +109,16 @@ enum class ForecastDiagnosticFailureReason {
     OUTSIDE_HORIZON,
     NO_ELIGIBLE_STATIONS,
     NO_USABLE_OBSERVATIONS,
+    RECENTLY_MISSING,
 }
+
+enum class ForecastObservationEndpoint { NCEI, NODD }
 
 data class ForecastDiagnosticFailure(
     val stage: ForecastDiagnosticStage,
     val reason: ForecastDiagnosticFailureReason,
     val httpStatus: Int? = null,
+    val observationEndpoint: ForecastObservationEndpoint? = null,
 ) {
     init {
         require(httpStatus == null || (reason == ForecastDiagnosticFailureReason.HTTP_STATUS && httpStatus in 100..599))

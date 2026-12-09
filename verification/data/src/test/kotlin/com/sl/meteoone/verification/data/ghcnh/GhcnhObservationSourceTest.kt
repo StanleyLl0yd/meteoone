@@ -253,9 +253,90 @@ class GhcnhObservationSourceTest {
             Instant.parse("2026-09-20T00:00:00Z"),
             Instant.parse("2026-09-21T00:00:00Z"),
         ))
-        assertEquals(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.YEAR_DOWNLOAD, GhcnhDiagnosticReason.HTTP_STATUS, 412),
+        assertEquals(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.YEAR_DOWNLOAD, GhcnhDiagnosticReason.HTTP_STATUS, 412, GhcnhEndpoint.NCEI),
             issues.single())
         assertEquals("\"stable\"", transport.requests.last().headers["If-Match"])
+    }
+
+    @Test
+    fun missingYearsAdvanceAcrossRefreshesWithoutIncreasingFiveCandidateBudget() {
+        val candidates = (1..7).map { candidate("USW${it.toString().padStart(8, '0')}", it.toDouble()) }
+        val available = candidates[5].station.stationId
+        val issues = mutableListOf<GhcnhDiagnosticIssue>()
+        val transport = RecordingTransport { request ->
+            if (stationFromPath(request.uri.path) == available) {
+                success(fixture(available, "2026-09-20T12:00:00Z", "11.2", "5"))
+            } else success("missing", 404)
+        }
+        var now = Instant.parse("2026-09-20T13:00:00Z")
+        val source = GhcnhObservationSource(transport, issues::add, now = { now })
+        val start = Instant.parse("2026-09-20T00:00:00Z")
+        val end = Instant.parse("2026-09-21T00:00:00Z")
+        assertEquals(GhcnhObservationsResult.Unavailable, source.observations(candidates, start, end))
+        assertEquals(5, transport.requests.size)
+        assertEquals(available, assertIs<GhcnhObservationsResult.Available>(
+            source.observations(candidates, start, end),
+        ).series.station.stationId)
+        assertEquals(6, transport.requests.size)
+        assertEquals(5, issues.count { it.reason == GhcnhDiagnosticReason.RECENTLY_MISSING })
+        now = now.plusSeconds(3600)
+        assertEquals(GhcnhObservationsResult.Unavailable, source.observations(candidates, start, end))
+        assertEquals(11, transport.requests.size)
+    }
+
+    @Test
+    fun noddYearTransportFailureFallsBackBut404AndCancellationDoNot() {
+        val station = "RSM00026063"
+        val start = Instant.parse("2026-09-20T00:00:00Z")
+        val end = Instant.parse("2026-09-21T00:00:00Z")
+        val issues = mutableListOf<GhcnhDiagnosticIssue>()
+        val transport = RecordingTransport { request ->
+            if (request.uri.host == GhcnhEndpoint.NODD.host) {
+                BoundedHttpsResult.Failure(com.sl.meteoone.core.network.BoundedHttpsFailureReason.IO)
+            } else success(fixture(station, "2026-09-20T12:00:00Z", "11.2", "5"))
+        }
+        val source = GhcnhObservationSource(transport, issues::add, endpoints = GHCNH_PRODUCTION_ENDPOINTS)
+        assertIs<GhcnhObservationsResult.Available>(source.observations(listOf(candidate(station, 1.0)), start, end))
+        assertEquals(listOf(GhcnhEndpoint.NODD.host, GHCNH_HOST), transport.requests.map { it.uri.host })
+        assertEquals("/hourly/access/by-year/2026/psv/GHCNh_${station}_2026.psv", transport.requests.first().uri.rawPath)
+        assertEquals(GhcnhEndpoint.NODD, issues.single().endpoint)
+        val mirror = GhcnhObservationRequestPlanner.plan(station, 2026, GhcnhEndpoint.NODD)
+        assertFailsWith<IllegalArgumentException> { mirror.copy(endpoint = GhcnhEndpoint.NCEI) }
+        listOf(
+            success("missing", 404),
+            BoundedHttpsResult.Failure(com.sl.meteoone.core.network.BoundedHttpsFailureReason.CANCELLED),
+            success("rate limited", 429),
+        ).forEach { failure ->
+            val failing = RecordingTransport { failure }
+            assertEquals(GhcnhObservationsResult.Unavailable,
+                GhcnhObservationSource(failing, endpoints = GHCNH_PRODUCTION_ENDPOINTS)
+                    .observations(listOf(candidate(station, 1.0)), start, end))
+            assertEquals(1, failing.requests.size)
+        }
+    }
+
+    @Test
+    fun noddRangeIoFailureRestartsWholeYearOnNceiWithoutCrossHostValidator() {
+        val station = "RSM00026063"
+        val body = fixture(station, "2026-09-20T12:00:00Z", "11.2", "5")
+        val transport = RecordingTransport { request ->
+            if (request.uri.host == GhcnhEndpoint.NODD.host) {
+                if ("Range" in request.headers) {
+                    BoundedHttpsResult.Failure(com.sl.meteoone.core.network.BoundedHttpsFailureReason.IO)
+                } else BoundedHttpsResult.Failure(com.sl.meteoone.core.network.BoundedHttpsFailureReason.RESPONSE_TOO_LARGE)
+            } else {
+                check(request.headers.isEmpty())
+                success(body)
+            }
+        }
+        assertIs<GhcnhObservationsResult.Available>(
+            GhcnhObservationSource(transport, endpoints = GHCNH_PRODUCTION_ENDPOINTS).observations(
+                listOf(candidate(station, 1.0)), Instant.parse("2026-09-20T00:00:00Z"),
+                Instant.parse("2026-09-21T00:00:00Z"),
+            ),
+        )
+        assertEquals(listOf(GhcnhEndpoint.NODD.host, GhcnhEndpoint.NODD.host, GHCNH_HOST),
+            transport.requests.map { it.uri.host })
     }
 
     @Test
@@ -266,7 +347,7 @@ class GhcnhObservationSourceTest {
 
         assertFailsWith<IllegalArgumentException> {
             source.observations(
-                candidates = (1..6).map { index ->
+                candidates = (1..21).map { index ->
                     candidate("USW${index.toString().padStart(8, '0')}", index.toDouble())
                 },
                 startInclusive = Instant.parse("2026-01-01T00:00:00Z"),

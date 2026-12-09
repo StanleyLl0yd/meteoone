@@ -67,3 +67,7 @@ The opt-in report includes bounded monotonic elapsed milliseconds for M4 prepara
 ## M4 preparation failure detail
 
 The 0.4.5 diagnostic report records the stage and fixed exception category of an unhandled M4 preparation failure. Exact-run results distinguish successful acquisitions, failed acquisitions and already-covered captures retained without rewriting. Stored-run count is recorded as soon as history is read; observation count is recorded before matching. No exception messages, stack traces, station identifiers, paths, coordinates or URLs are included. Partial-date retries retain the first captured values for a model/run when all incoming valid times are already archived. The underlying archive still rejects conflicting writes and permits incremental new valid times. No database reset or migration is required. The actual physical failure cause remains unconfirmed until device evidence identifies it.
+
+## GHCNh distribution and absent-file evidence
+
+Version 0.4.6 uses the verified NOAA NODD distribution first with bounded NCEI failover. GHCNh failure rows may include the fixed endpoint label `NODD` or `NCEI`. `RECENTLY_MISSING` means a station/year returned explicit HTTP 404 within the previous hour and was skipped locally, not a new network request. No station identities or URLs enter the report. The physical-device observation path still needs verification.

@@ -27,12 +27,14 @@ enum class GhcnhDiagnosticReason {
     INVALID_DATA,
     NO_ELIGIBLE_STATIONS,
     NO_USABLE_OBSERVATIONS,
+    RECENTLY_MISSING,
 }
 
 data class GhcnhDiagnosticIssue(
     val stage: GhcnhDiagnosticStage,
     val reason: GhcnhDiagnosticReason,
     val httpStatus: Int? = null,
+    val endpoint: GhcnhEndpoint? = null,
 ) {
     init {
         require(httpStatus == null || (reason == GhcnhDiagnosticReason.HTTP_STATUS && httpStatus in 100..599))

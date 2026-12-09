@@ -14,6 +14,7 @@ import com.sl.meteoone.forecast.domain.ForecastDiagnosticProbe
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailure
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailureReason
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticStage
+import com.sl.meteoone.forecast.domain.ForecastObservationEndpoint
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticTiming
 import com.sl.meteoone.forecast.domain.ForecastWeightParameter
 import com.sl.meteoone.forecast.domain.M4DiagnosticStage
@@ -24,6 +25,7 @@ import com.sl.meteoone.forecast.data.execution.ExactRunForecastAcquirer
 import com.sl.meteoone.forecast.verification.VerificationWeightSampleSource
 import com.sl.meteoone.verification.data.ghcnh.GHCNH_SOURCE_ID
 import com.sl.meteoone.verification.data.ghcnh.GhcnhDiagnosticIssue
+import com.sl.meteoone.verification.data.ghcnh.GhcnhEndpoint
 import com.sl.meteoone.verification.data.ghcnh.GhcnhDiagnosticStage
 import com.sl.meteoone.verification.data.ghcnh.GhcnhDiagnosticReason
 import com.sl.meteoone.verification.data.ghcnh.GhcnhObservationSource
@@ -397,8 +399,14 @@ private fun GhcnhDiagnosticIssue.toForecastDiagnostic(): ForecastDiagnosticFailu
         GhcnhDiagnosticReason.INVALID_DATA -> ForecastDiagnosticFailureReason.INVALID_DATA
         GhcnhDiagnosticReason.NO_ELIGIBLE_STATIONS -> ForecastDiagnosticFailureReason.NO_ELIGIBLE_STATIONS
         GhcnhDiagnosticReason.NO_USABLE_OBSERVATIONS -> ForecastDiagnosticFailureReason.NO_USABLE_OBSERVATIONS
+        GhcnhDiagnosticReason.RECENTLY_MISSING -> ForecastDiagnosticFailureReason.RECENTLY_MISSING
     },
     httpStatus = httpStatus,
+    observationEndpoint = when (endpoint) {
+        GhcnhEndpoint.NCEI -> ForecastObservationEndpoint.NCEI
+        GhcnhEndpoint.NODD -> ForecastObservationEndpoint.NODD
+        null -> null
+    },
 )
 
 private fun Exception.toM4FailureKind(): M4DiagnosticFailureKind = when (this) {

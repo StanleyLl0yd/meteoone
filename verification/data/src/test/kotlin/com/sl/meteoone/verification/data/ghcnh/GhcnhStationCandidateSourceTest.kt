@@ -7,6 +7,7 @@ import com.sl.meteoone.core.network.BoundedHttpsResponse
 import com.sl.meteoone.core.network.BoundedHttpsResult
 import com.sl.meteoone.core.network.BoundedHttpsTransport
 import java.net.URI
+import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -47,6 +48,37 @@ class GhcnhStationCandidateSourceTest {
         assertEquals(listOf("RSM00026063"), available.candidates.map { it.station.stationId })
         assertEquals("26063", available.candidates.single().station.wmoId)
         assertEquals("ULLI", available.candidates.single().station.icao)
+    }
+
+    @Test
+    fun noddFailureUsesCanonicalNceiAndCachesOnlyRankedCandidates() {
+        val requests = mutableListOf<BoundedHttpsRequest>()
+        val body = stationLine("RSM00026063", "59.9667", "30.3000", "4.0", "TEST").toByteArray()
+        val issues = mutableListOf<GhcnhDiagnosticIssue>()
+        val transport = BoundedHttpsTransport { request ->
+            requests += request
+            object : BoundedHttpsCall {
+                override fun execute(): BoundedHttpsResult =
+                    if (request.uri.host == GhcnhEndpoint.NODD.host) {
+                        BoundedHttpsResult.Failure(com.sl.meteoone.core.network.BoundedHttpsFailureReason.IO)
+                    } else success(body)
+                override fun cancel() = Unit
+            }
+        }
+        var now = Instant.parse("2026-12-09T12:00:00Z")
+        val source = GhcnhStationCandidateSource(
+            transport, onIssue = issues::add, endpoints = GHCNH_PRODUCTION_ENDPOINTS, now = { now },
+        )
+        val first = assertIs<GhcnhStationCandidatesResult.Available>(source.candidates(target, null))
+        assertEquals(first, source.candidates(target, null))
+        assertEquals(listOf(GhcnhEndpoint.NODD.host, GHCNH_HOST), requests.map { it.uri.host })
+        assertEquals("/hourly/doc/ghcnh-station-list.txt", requests.first().uri.rawPath)
+        assertEquals(GhcnhEndpoint.NODD, issues.single().endpoint)
+        now = now.plusSeconds(3600)
+        source.candidates(target, null)
+        assertEquals(4, requests.size)
+        val nodd = GhcnhStationListRequestPlanner.plan(GhcnhEndpoint.NODD)
+        assertFailsWith<IllegalArgumentException> { nodd.copy(endpoint = GhcnhEndpoint.NCEI) }
     }
 
     @Test
