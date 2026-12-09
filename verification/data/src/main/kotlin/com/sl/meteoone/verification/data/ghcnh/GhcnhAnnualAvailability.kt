@@ -6,9 +6,9 @@ import com.sl.meteoone.core.network.BoundedHttpsTransport
 import java.io.IOException
 import java.io.StringReader
 import java.net.URI
-import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.parsers.SAXParserFactory
 import javax.xml.parsers.ParserConfigurationException
-import org.w3c.dom.Element
+import org.xml.sax.Attributes
 import org.xml.sax.InputSource
 import org.xml.sax.SAXException
 import org.xml.sax.SAXParseException
@@ -106,44 +106,90 @@ internal fun parseAnnualListing(body: ByteArray, prefix: String, year: Int): Ann
     require(body.size.toLong() <= MAX_LIST_BYTES)
     val xml = decodeObservationUtf8(body).removePrefix("\uFEFF")
     require("<!" !in xml && '\u0000' !in xml)
-    val builder = DocumentBuilderFactory.newInstance().apply {
+    val handler = AnnualListingHandler(keyPrefix, year)
+    val reader = SAXParserFactory.newInstance().apply {
         isNamespaceAware = true
         isValidating = false
-    }.newDocumentBuilder()
-    builder.setEntityResolver { _, _ -> throw SAXException("External entity forbidden") }
-    builder.setErrorHandler(object : DefaultHandler() {
-        override fun error(e: SAXParseException) { throw e }
-        override fun fatalError(e: SAXParseException) { throw e }
-    })
-    val root = builder.parse(InputSource(StringReader(xml))).documentElement
-    require(root.localName == "ListBucketResult" && root.namespaceURI == S3_NAMESPACE)
-    require(root.singleField("Name") == "noaa-ghcnh-pds")
-    require(root.singleField("Prefix") == keyPrefix)
-    val count = root.singleField("KeyCount").toIntOrNull()
-    require(count != null && count in 0..MAX_KEYS)
-    val truncated = when (root.singleField("IsTruncated")) {
-        "true" -> true
-        "false" -> false
-        else -> throw IllegalArgumentException("Invalid list truncation flag")
-    }
-    val contents = root.getElementsByTagNameNS(S3_NAMESPACE, "Contents")
-    require(contents.length == count)
-    val ids = LinkedHashSet<String>()
-    val pattern = Regex("hourly/access/by-year/$year/psv/GHCNh_([A-Z0-9]{3}[A-Za-z0-9_-]{8})_$year\\.psv")
-    for (index in 0 until contents.length) {
-        val element = contents.item(index) as Element
-        require(element.parentNode == root)
-        val key = element.singleField("Key")
-        require(key.startsWith(keyPrefix))
-        val id = pattern.matchEntire(key)?.groupValues?.get(1)
-            ?: throw IllegalArgumentException("Invalid annual object key")
-        require(ids.add(id))
-    }
-    return AnnualListing(ids, truncated)
+    }.newSAXParser().xmlReader
+    reader.setFeature("http://xml.org/sax/features/external-general-entities", false)
+    reader.setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+    reader.entityResolver = org.xml.sax.EntityResolver { _, _ -> throw SAXException("External entity forbidden") }
+    reader.contentHandler = handler
+    reader.errorHandler = handler
+    reader.parse(InputSource(StringReader(xml)))
+    return handler.result()
 }
 
-private fun Element.singleField(name: String): String {
-    val fields = getElementsByTagNameNS(S3_NAMESPACE, name)
-    require(fields.length == 1 && fields.item(0).parentNode == this)
-    return fields.item(0).textContent
+private class AnnualListingHandler(
+    private val keyPrefix: String,
+    year: Int,
+) : DefaultHandler() {
+    private val keyPattern = Regex("hourly/access/by-year/$year/psv/GHCNh_([A-Z0-9]{3}[A-Za-z0-9_-]{8})_$year\\.psv")
+    private val stack = ArrayList<String>(6)
+    private val fields = mutableMapOf<String, String>()
+    private val ids = LinkedHashSet<String>()
+    private var contents = 0
+    private var contentKey: String? = null
+    private var capture: String? = null
+    private val value = StringBuilder()
+
+    override fun startElement(uri: String, localName: String, qName: String, attributes: Attributes) {
+        require(uri == S3_NAMESPACE && stack.size < 6 && capture == null)
+        if (stack.isEmpty()) require(localName == "ListBucketResult")
+        if (stack.size == 1 && localName == "Contents") {
+            require(++contents <= MAX_KEYS)
+            contentKey = null
+        }
+        if (stack.size == 1 && localName in setOf("Name", "Prefix", "KeyCount", "IsTruncated") ||
+            stack.size == 2 && stack.last() == "Contents" && localName == "Key"
+        ) {
+            capture = localName
+            value.setLength(0)
+        }
+        stack += localName
+    }
+
+    override fun characters(ch: CharArray, start: Int, length: Int) {
+        if (capture != null) {
+            require(value.length + length <= 512)
+            value.append(ch, start, length)
+        }
+    }
+
+    override fun endElement(uri: String, localName: String, qName: String) {
+        require(stack.lastOrNull() == localName)
+        if (capture == localName) {
+            val text = value.toString()
+            if (localName == "Key") {
+                require(contentKey == null)
+                contentKey = text
+            } else {
+                require(fields.put(localName, text) == null)
+            }
+            capture = null
+        }
+        if (stack.size == 2 && localName == "Contents") {
+            val key = requireNotNull(contentKey)
+            require(key.startsWith(keyPrefix))
+            val id = keyPattern.matchEntire(key)?.groupValues?.get(1)
+                ?: throw IllegalArgumentException("Invalid annual object key")
+            require(ids.add(id))
+        }
+        stack.removeAt(stack.lastIndex)
+    }
+
+    override fun error(e: SAXParseException) { throw e }
+    override fun fatalError(e: SAXParseException) { throw e }
+
+    fun result(): AnnualListing {
+        require(stack.isEmpty())
+        require(fields["Name"] == "noaa-ghcnh-pds" && fields["Prefix"] == keyPrefix)
+        require(fields["KeyCount"]?.toIntOrNull() == contents && ids.size == contents)
+        val truncated = when (fields["IsTruncated"]) {
+            "true" -> true
+            "false" -> false
+            else -> throw IllegalArgumentException("Invalid list truncation flag")
+        }
+        return AnnualListing(ids, truncated)
+    }
 }

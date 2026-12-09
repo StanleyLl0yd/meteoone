@@ -467,14 +467,14 @@ private fun planRunsToAcquire(
             .minusDays(dayOffset)
             .atStartOfDay()
             .toInstant(ZoneOffset.UTC)
-    }
+    }.filterNot { it.isBefore(evaluatedAt.minus(M4_SAMPLE_WINDOW)) }
 
     val completeRecent = completeRuns.intersect(recentRuns.toSet())
     val due = recentRuns.filter { run ->
         run !in completeRecent && lastAttempts[run]?.let { attemptedAt ->
             !evaluatedAt.isBefore(attemptedAt.plus(M4_RETRY_COOLDOWN))
         } != false
-    }
+    }.sortedWith(compareBy<Instant> { lastAttempts[it] != null }.thenBy { lastAttempts[it] })
     val observationTimes = observations?.let { series ->
         series.surfaceObservations.map { it.observedAt } +
             series.precipitationObservations.map { it.interval.end }
@@ -488,7 +488,7 @@ private fun planRunsToAcquire(
     if (latest in due) selected += latest
 
     if (completeRecent.intersect(overlapping.toSet()).size < minOf(M4_TARGET_COMPLETE_RUNS, overlapping.size)) {
-        selected += due.filter { it in overlapping }.take(M4_MAX_RUNS_PER_REFRESH - selected.size)
+        selected += due.filter { it in overlapping && it !in selected }.take(M4_MAX_RUNS_PER_REFRESH - selected.size)
     }
     if (completeRecent.size < M4_TARGET_COMPLETE_RUNS && selected.size < M4_MAX_RUNS_PER_REFRESH) {
         selected += due.filterNot { it in selected }.take(M4_MAX_RUNS_PER_REFRESH - selected.size)

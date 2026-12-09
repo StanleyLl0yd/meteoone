@@ -139,7 +139,8 @@ class M4VerificationEvidenceCoordinatorTest {
         assertEquals(4, requests.flatten().distinct().size)
         assertEquals(4, history.readSince(coordinate, evaluatedAt.minus(Duration.ofDays(30))).size)
         coordinator.prepareSamples(coordinate, 12, "UTC", evaluatedAt.plusSeconds(3600))
-        assertEquals(requests.first(), requests.last())
+        assertTrue(requests.first().last() in requests.last())
+        assertTrue(requests.last().any { it !in requests.take(2).flatten() })
     }
 
     @Test
