@@ -71,3 +71,7 @@ The 0.4.5 diagnostic report records the stage and fixed exception category of an
 ## GHCNh distribution and absent-file evidence
 
 Version 0.4.6 uses the verified NOAA NODD distribution first with bounded NCEI failover. GHCNh failure rows may include the fixed endpoint label `NODD` or `NCEI`. `RECENTLY_MISSING` means a station/year returned explicit HTTP 404 within the previous hour and was skipped locally, not a new network request. No station identities or URLs enter the report. The physical-device observation path still needs verification.
+
+## Availability and fair history bootstrap
+
+0.4.7 may report `GHCNH_AVAILABILITY_DOWNLOAD` or `GHCNH_AVAILABILITY_PARSE` with the fixed NODD endpoint. Failed/incomplete object lists do not prove absence; annual-file presence does not prove recent measurements. Consecutive exact-run reports may defer already attempted dates for an hour and advance through missing dates, especially ones overlapping retained actual observations. No private prefix, URL, station or coordinate is included.

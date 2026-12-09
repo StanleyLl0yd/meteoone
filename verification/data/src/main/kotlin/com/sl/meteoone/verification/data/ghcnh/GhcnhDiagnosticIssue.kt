@@ -7,6 +7,8 @@ import com.sl.meteoone.core.network.BoundedHttpsResult
 enum class GhcnhDiagnosticStage {
     CATALOG_DOWNLOAD,
     CATALOG_PARSE,
+    AVAILABILITY_DOWNLOAD,
+    AVAILABILITY_PARSE,
     STATION_SELECTION,
     YEAR_DOWNLOAD,
     YEAR_PARSE,
