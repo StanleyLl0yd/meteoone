@@ -113,7 +113,7 @@ class ProspectiveTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             directory = Path(root)
             grid,station,lower,upper = truth_windows([c])[0]
-            plan = f"{grid}\\t{station}\\t{lower.isoformat()}\\t{upper.isoformat()}\\n".encode()
+            plan = f"{grid}\t{station}\t{lower.isoformat()}\t{upper.isoformat()}\n".encode()
             (directory/"windows.tsv").write_bytes(plan)
             filename = f"GHCNh_{station}_2026.psv"
             files = {"ghcnh-station-list.txt": TRUTH_ROOT+"/doc/ghcnh-station-list.txt",
@@ -128,8 +128,8 @@ class ProspectiveTest(unittest.TestCase):
                 "collected_at":upper.isoformat()}))
             def coverage(latest):
                 row = [grid,station,"5.0",latest.isoformat(),"1","1","0"]
-                (directory/"coverage.tsv").write_text("\\t".join(COVERAGE_COLUMNS)+"\\n"+
-                                                       "\\t".join(row)+"\\n")
+                (directory/"coverage.tsv").write_text("\t".join(COVERAGE_COLUMNS)+"\n"+
+                                                       "\t".join(row)+"\n")
             coverage(T)
             with self.assertRaisesRegex(ValueError,"not yet progressed"):
                 verify_truth_bundle(directory,[c],"a"*64,truth)
