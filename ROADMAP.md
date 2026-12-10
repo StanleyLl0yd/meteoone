@@ -4,6 +4,16 @@ The roadmap is milestone-driven. `main` should remain releasable after the Andro
 
 Release policy across milestones: every version selected for release produces a signed APK and signed AAB from one reviewed source SHA and publishes both as the only binary assets of a GitHub Release. Manual APK testing is optional for creating a GitHub Release. Version names are always numeric major.minor.patch without channel suffixes. Testing-phase releases (0.x.y) stay GitHub-only and are marked in release metadata, not in version names; RuStore publication starts only when a stable release is intentionally selected for the store. Before any RuStore AAB upload, the APK from that same GitHub Release must pass manual device acceptance testing; if the APK fails, do not upload its AAB.
 
+## Development priorities
+
+Follow the strategy in [AGENTS.md](AGENTS.md) and the [forecast quality protocol](docs/research/FORECAST_QUALITY.md).
+
+1. P0: complete #303 physical M4 acceptance and reliable autonomous accumulation of real verification evidence; preserve the equal-weight fallback.
+2. P1: quantify delivered forecast skill against individual models and the equal-family baseline; improve observation availability, especially precipitation, only with valid evidence.
+3. P1: harden refresh latency, network traffic, memory, storage and battery usage on Android; preserve a responsive offline-first experience.
+4. P1: complete M6 and ship a stable M7 release as soon as the acceptance gates are met. Do not make universal superiority or continuous adaptive-weight activation a prerequisite for a safe, useful 1.0.
+5. P2: pursue post-1.0 product expansion only after stable delivery; evaluate features by user value, data availability and resource cost.
+
 ## M0 — Foundation and research
 
 - repository governance and security baseline;
@@ -66,7 +76,9 @@ Exit: feature-complete pre-release Android app.
 - model bias and skill by location/region, season, parameter, and lead time;
 - evidence-backed dynamic weights.
 
-Exit: fusion weights are measurable rather than purely heuristic.
+Exit (implementation complete): fusion weights are measurable rather than purely heuristic.
+
+**Open M4 maintenance/physical acceptance gate:** [#303](https://github.com/StanleyLl0yd/meteoone/issues/303). Verify the signed Android APK on physical ARM64 hardware, including successful official GRIB decoding, real usable GHCNh observations, autonomous accumulation of immutable exact runs, real matched samples and correct measured/equal-fallback decisions. Sparse evidence may legitimately retain equal weights; do not lower safety thresholds to force activation. Host/emulator or public test-grid results cannot substitute for physical evidence. Investigate unavailable observations or precipitation separately from algorithm defects; never fabricate samples. Close the gate only with the issue's required privacy-safe evidence. M6 starts after this gate is satisfied.
 
 ## M5 - Cancelled: proprietary backend
 
@@ -84,15 +96,19 @@ Cancelling M5 does not start M6.
 
 ## M6 — Beta hardening
 
-- security and privacy audit;
-- accessibility audit;
-- performance and battery profiling;
+- full repository-wide security/privacy and quality audit, preserving all mandatory verification requirements;
+- accessibility audit and practical end-to-end usability checks;
+- reproducible independent forecast quality evaluation per the forecast quality protocol: fused vs individual families and equal-family baseline, matched coverage, parameter/lead/region strata and explicit limitations;
+- improve only demonstrated forecast skill or coverage problems; retain a safe deterministic baseline if improvement is not demonstrated;
+- assess GHCNh and precipitation coverage, provider fallback behavior and direct-source vs normalized delivery provenance; consider supplementary eligible observation paths only when evidence warrants;
+- measure refresh latency, transferred bytes, peak memory, storage growth and battery impact on representative physical devices; prioritize cached display and bounded, cancellable verification work over historical completeness;
+- address failed dependency/toolchain checks without weakening gates;
 - release R8 testing;
 - 16 KB page-size verification where native code is present;
 - device/API compatibility matrix;
 - final store metadata and privacy declarations for the later stable store release.
 
-Exit: release candidate quality. Test binaries remain GitHub-only.
+Exit: release candidate quality, completed mandatory audits and device checks, documented forecast quality comparison (including neutral/negative results and limitations), and acceptable measured resource use against documented practical budgets. No unsupported accuracy or confidence claim. Test binaries remain GitHub-only.
 
 ## M7 — Stable release and RuStore 1.0
 
@@ -107,7 +123,8 @@ Exit: stable GitHub release and accepted RuStore 1.0 publication.
 
 ## M8 — Post-1.0
 
-- calibrated numeric confidence;
+- assess an optional 7–10 day forecast extension against actual skill and user value;
+- calibrated numeric confidence only with independent calibration evidence;
 - saved locations;
 - alerts and nowcast;
 - widgets and radar;

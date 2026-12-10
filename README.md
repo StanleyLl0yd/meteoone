@@ -11,6 +11,7 @@ MeteoOne is an Android weather application that combines forecasts from multiple
 - One clear forecast first; model/source comparison on demand.
 - Model and provider are separate concepts.
 - Forecast fusion is robust and explainable before any ML is introduced.
+- Forecast accuracy, reliability and device efficiency take precedence over feature count; improvement claims require independent matched evidence against individual models and the equal-family baseline.
 - Exact user location is not persisted.
 - Android-only: the app retrieves forecasts and observations directly and performs all decoding, verification and fusion on the phone.
 - Offline-first: cached forecast is shown immediately and explicit refresh never hides usable cached data.
@@ -38,18 +39,19 @@ MeteoOne 1.0 targets:
 - All new version names and tags use numeric `major.minor.patch` only, without suffixes.
 - Android package: `com.sl.meteoone`.
 - Testing-phase releases (0.x.y) are GitHub-only and flagged as GitHub prereleases via channel metadata, not version suffixes.
-- Current published signed Android-only maintenance prerelease: [`0.4.2`](https://github.com/StanleyLl0yd/meteoone/releases/tag/v0.4.2) (`versionCode = 7`), published 2026-12-03. Post-release source fixes require a separately authorized numbered release.
+- Current published signed Android-only maintenance prerelease: [`0.4.7`](https://github.com/StanleyLl0yd/meteoone/releases/tag/v0.4.7) (`versionCode = 12`), published 2026-12-10. Post-release source fixes require a separately authorized numbered release.
 - Historical tagged releases remain immutable to preserve binary provenance and the Android upgrade path.
 - Stable store distribution begins only at the explicitly selected M7 release (RuStore first, Google Play later).
 - Every selected release publishes a signed APK and signed AAB from the same reviewed source SHA.
 
 ## Status
 
-M1 Forecast Core, M2 Offline-first Data Layer, M3 Product UI, and M4 Verification Engine are complete. The M5 server backend was cancelled by explicit product decision. MeteoOne is self-contained on Android: there is no proprietary MeteoOne server, backend URL, or dependency on MeteoOne cloud services. Physical-device official-source, GHCNh and M4 evidence remains open in [#303](https://github.com/StanleyLl0yd/meteoone/issues/303). The published diagnostic prerelease is not changed by subsequent source fixes. Successful UI tests, live public-source JVM probes and host/emulator tests do not establish physical ARM64 acceptance. M6 has not started. Production refresh now composes local verification evidence and may use guarded dynamic model-family weights only when the documented evidence, provenance, recency, materiality, and stability gates pass; otherwise fusion deterministically retains the equal-weight baseline.
+M1 Forecast Core, M2 Offline-first Data Layer, M3 Product UI, and M4 Verification Engine are complete. The M5 server backend was cancelled by explicit product decision. MeteoOne is self-contained on Android: there is no proprietary MeteoOne server, backend URL, or dependency on MeteoOne cloud services. Physical v0.4.6 reports confirmed six source paths and three official native GRIB decodes; GHCNh observations and matching on the owner device remain unverified in [#303](https://github.com/StanleyLl0yd/meteoone/issues/303). The v0.4.7 automated public-grid experiment demonstrated real autonomous matching but not physical owner-region acceptance or measured unequal weights. The published diagnostic prerelease is not changed by subsequent source fixes. Successful UI tests, live public-source JVM probes and host/emulator tests do not establish physical ARM64 acceptance. M6 has not started. Production refresh now composes local verification evidence and may use guarded dynamic model-family weights only when the documented evidence, provenance, recency, materiality, and stability gates pass; otherwise fusion deterministically retains the equal-weight baseline.
 
 See:
 
 - [ROADMAP.md](ROADMAP.md) for milestone sequencing;
+- [docs/research/FORECAST_QUALITY.md](docs/research/FORECAST_QUALITY.md) for forecast accuracy and evaluation priorities;
 - [PRIVACY.md](PRIVACY.md) for the current alpha privacy policy;
 - [docs/release/RUSTORE_ALPHA.md](docs/release/RUSTORE_ALPHA.md) for the retired alpha-store path and current stable-store policy;
 - [docs/release/SIGNING.md](docs/release/SIGNING.md) for signing and integrity controls;
