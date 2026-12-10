@@ -285,6 +285,53 @@ class GhcnhObservationSourceTest {
     }
 
     @Test
+    fun unsuccessfulNon404CandidatesYieldToUntriedStationsWithinSameBound() {
+        val candidates = (1..7).map { candidate("USW${it.toString().padStart(8, '0')}", it.toDouble()) }
+        val available = candidates[5].station.stationId
+        val ids = candidates.map { it.station.stationId }
+        val transport = RecordingTransport { request ->
+            val id = stationFromPath(request.uri.path)
+            when (id) {
+                available -> success(fixture(id, "2026-09-20T12:00:00Z", "11.2", "5"))
+                ids[1] -> BoundedHttpsResult.Failure(com.sl.meteoone.core.network.BoundedHttpsFailureReason.IO)
+                ids[2] -> success("missing", 404)
+                else -> success(fixture(id, "2026-09-20T12:00:00Z", "99.0", "2"))
+            }
+        }
+        var now = Instant.parse("2026-09-20T13:00:00Z")
+        val source = GhcnhObservationSource(transport, now = { now })
+        val start = Instant.parse("2026-09-20T00:00:00Z")
+        val end = Instant.parse("2026-09-21T00:00:00Z")
+        assertEquals(GhcnhObservationsResult.Unavailable, source.observations(candidates, start, end))
+        assertEquals(ids.take(5), transport.requests.map { stationFromPath(it.uri.path) })
+        now = now.plusSeconds(60)
+        assertEquals(available, assertIs<GhcnhObservationsResult.Available>(
+            source.observations(candidates, start, end),
+        ).series.station.stationId)
+        assertEquals(ids.take(6), transport.requests.map { stationFromPath(it.uri.path) })
+        now = now.plusSeconds(3600)
+        assertEquals(GhcnhObservationsResult.Unavailable, source.observations(candidates, start, end))
+        assertEquals(ids.take(5), transport.requests.takeLast(5).map { stationFromPath(it.uri.path) })
+    }
+
+    @Test
+    fun failedStationRemainsRetryableWhenNoUntriedCandidateExists() {
+        val station = "RSM00026063"
+        var attempts = 0
+        val transport = RecordingTransport {
+            attempts++
+            success(fixture(station, "2026-09-20T12:00:00Z", "11.2", if (attempts == 1) "2" else "5"))
+        }
+        val source = GhcnhObservationSource(transport, now = { Instant.parse("2026-09-20T13:00:00Z") })
+        val start = Instant.parse("2026-09-20T00:00:00Z")
+        val end = Instant.parse("2026-09-21T00:00:00Z")
+        val candidates = listOf(candidate(station, 1.0))
+        assertEquals(GhcnhObservationsResult.Unavailable, source.observations(candidates, start, end))
+        assertIs<GhcnhObservationsResult.Available>(source.observations(candidates, start, end))
+        assertEquals(2, transport.requests.size)
+    }
+
+    @Test
     fun noddYearTransportFailureFallsBackBut404AndCancellationDoNot() {
         val station = "RSM00026063"
         val start = Instant.parse("2026-09-20T00:00:00Z")
