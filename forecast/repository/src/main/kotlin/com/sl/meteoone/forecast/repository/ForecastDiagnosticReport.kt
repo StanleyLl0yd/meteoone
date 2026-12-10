@@ -41,6 +41,7 @@ data class ForecastM4RunResults(
     val acquired: Int,
     val failed: Int,
     val retained: Int,
+    val skipped: Int = 0,
 )
 
 data class ForecastDiagnosticReport(
@@ -86,7 +87,7 @@ data class ForecastDiagnosticReport(
         }
         appendLine("M4 exact run attempted: $exactRunAcquisitionAttempted")
         m4RunResults?.let {
-            appendLine("M4 exact run results: acquired=${it.acquired} failed=${it.failed} retained=${it.retained}")
+            appendLine("M4 exact run results: acquired=${it.acquired} failed=${it.failed} retained=${it.retained} skipped=${it.skipped}")
         }
         appendLine("M4 stored runs: $storedRuns")
         appendLine("M4 GHCNh observations: $ghcnhObservations")
@@ -244,12 +245,13 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     }
 
     @Synchronized
-    override fun m4RunResults(acquired: Int, failed: Int, retained: Int) {
+    override fun m4RunResults(acquired: Int, failed: Int, retained: Int, skipped: Int) {
         if (!active) return
         runResults = ForecastM4RunResults(
             acquired.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
             failed.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
             retained.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
+            skipped.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
         )
     }
 

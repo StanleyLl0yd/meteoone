@@ -90,6 +90,46 @@ class ExactRunForecastAcquirerTest {
     }
 
     @Test
+    fun retriesOnlyMissingFamiliesForPreviouslyCapturedExactRuns() {
+        val source = RecordingSource()
+        val alreadyCaptured = setOf(
+            ExactRunSourceIdentity(ForecastProvider.OPEN_METEO, ModelFamily.ECMWF_IFS, firstRun),
+            ExactRunSourceIdentity(ForecastProvider.OPEN_METEO, ModelFamily.NOAA_GFS, firstRun),
+        )
+        val result = ExactRunForecastAcquirer(source).acquire(
+            coordinate, null, "UTC", listOf(firstRun, secondRun), capturedAt, alreadyCaptured,
+        )
+        assertEquals(
+            listOf(
+                FailureKey(OpenMeteoModel.DWD_ICON_GLOBAL, firstRun),
+                FailureKey(OpenMeteoModel.ECMWF_IFS, secondRun),
+                FailureKey(OpenMeteoModel.DWD_ICON_GLOBAL, secondRun),
+                FailureKey(OpenMeteoModel.NOAA_GFS_GLOBAL, secondRun),
+            ),
+            source.calls,
+        )
+        assertEquals(4, result.forecasts.size)
+        assertTrue(result.failedSources.isEmpty())
+    }
+
+    @Test
+    fun skipIdentityOutsideRequestedRunsFailsBeforeNetworkWork() {
+        val source = RecordingSource()
+        val acquirer = ExactRunForecastAcquirer(source)
+        val invalid = listOf(
+            ExactRunSourceIdentity(ForecastProvider.OPEN_METEO, ModelFamily.NOAA_GFS, secondRun),
+            ExactRunSourceIdentity(ForecastProvider.NOAA_NOMADS, ModelFamily.NOAA_GFS, firstRun),
+            ExactRunSourceIdentity(ForecastProvider.OPEN_METEO, ModelFamily.UNKNOWN, firstRun),
+        )
+        for (identity in invalid) {
+            assertFailsWith<IllegalArgumentException> {
+                acquirer.acquire(coordinate, null, "UTC", listOf(firstRun), capturedAt, setOf(identity))
+            }
+        }
+        assertTrue(source.calls.isEmpty())
+    }
+
+    @Test
     fun acquisitionRejectsMoreThanTwoRunsBeforeNetworkWork() {
         val source = RecordingSource()
 

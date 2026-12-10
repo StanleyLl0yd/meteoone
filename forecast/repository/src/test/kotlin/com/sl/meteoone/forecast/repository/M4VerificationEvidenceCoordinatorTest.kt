@@ -75,7 +75,7 @@ class M4VerificationEvidenceCoordinatorTest {
         val coordinator = M4VerificationEvidenceCoordinator(
             historyStore = history,
             observationStore = observations,
-            exactRunSource = M4ExactRunSource { _, _, _, runs, capturedAt ->
+            exactRunSource = M4ExactRunSource { _, _, _, runs, capturedAt, _ ->
                 requestedRuns = runs
                 ExactRunAcquisitionResult(
                     forecasts = runs.flatMap { run ->
@@ -121,7 +121,7 @@ class M4VerificationEvidenceCoordinatorTest {
         val coordinator = M4VerificationEvidenceCoordinator(
             historyStore = history,
             observationStore = FakeObservationStore(),
-            exactRunSource = M4ExactRunSource { _, _, _, runs, capturedAt ->
+            exactRunSource = M4ExactRunSource { _, _, _, runs, capturedAt, _ ->
                 requests += runs
                 ExactRunAcquisitionResult(
                     runs.map { sourceForecast(ModelFamily.NOAA_GFS, it, capturedAt) },
@@ -157,7 +157,7 @@ class M4VerificationEvidenceCoordinatorTest {
             observationStore = FakeObservationStore(listOf(
                 StoredVerificationObservationSeries(station, listOf(surface(station, observed)), emptyList()),
             )),
-            exactRunSource = M4ExactRunSource { _, _, _, runs, capturedAt ->
+            exactRunSource = M4ExactRunSource { _, _, _, runs, capturedAt, _ ->
                 requested = runs
                 ExactRunAcquisitionResult(runs.flatMap { run ->
                     M4_MODEL_TEST_FAMILIES.map { sourceForecast(it, run, capturedAt) }
@@ -198,7 +198,7 @@ class M4VerificationEvidenceCoordinatorTest {
         val coordinator = M4VerificationEvidenceCoordinator(
             historyStore = history,
             observationStore = observations,
-            exactRunSource = M4ExactRunSource { _, _, _, runs, capturedAt ->
+            exactRunSource = M4ExactRunSource { _, _, _, runs, capturedAt, _ ->
                 ExactRunAcquisitionResult(
                     forecasts = runs.flatMap { requested ->
                         M4_MODEL_TEST_FAMILIES.map { family ->
@@ -229,6 +229,57 @@ class M4VerificationEvidenceCoordinatorTest {
     }
 
     @Test
+    fun completeExactCapturesAreNotDownloadedAgainWhenSiblingFamilyIsMissing() = runBlocking {
+        val run = Instant.parse("2026-09-21T00:00:00Z")
+        fun complete(family: ModelFamily, firstHour: Long): StoredVerificationForecastRun {
+            val seed = storedRun(family, run)
+            return seed.copy(timeZoneId = "UTC", hourly = (firstHour until firstHour + 72).map { hour ->
+                seed.hourly.single().copy(validTime = run.plus(Duration.ofHours(hour)),
+                    leadTime = Duration.ofHours(hour))
+            })
+        }
+        val ifs = complete(ModelFamily.ECMWF_IFS, 0)
+        val gfs = complete(ModelFamily.NOAA_GFS, 1)
+        val partial = storedRun(ModelFamily.DWD_ICON, run.minus(Duration.ofDays(1)))
+        val history = FakeHistoryStore(listOf(ifs, gfs, partial))
+        val observationStore = FakeObservationStore(listOf(
+            StoredVerificationObservationSeries(
+                station, listOf(surface(station, evaluatedAt.minusSeconds(3600))), emptyList(),
+            ),
+        ))
+        val recorder = RefreshDiagnosticRecorder()
+        var requested = emptySet<ExactRunSourceIdentity>()
+        val coordinator = M4VerificationEvidenceCoordinator(
+            historyStore = history,
+            observationStore = observationStore,
+            exactRunSource = M4ExactRunSource { _, _, _, runs, capturedAt, skip ->
+                requested = skip
+                val forecasts = runs.flatMap { date ->
+                    M4_MODEL_TEST_FAMILIES.filter { family ->
+                        ExactRunSourceIdentity(ForecastProvider.OPEN_METEO, family, date) !in skip
+                    }.map { family -> sourceForecast(family, date, capturedAt) }
+                }
+                ExactRunAcquisitionResult(forecasts, emptyList())
+            },
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> error("Unexpected catalog request") },
+            observationSource = M4ObservationSource { _, _, _ -> error("Unexpected observation request") },
+            diagnostics = recorder,
+        )
+        recorder.start()
+        coordinator.prepareSamples(coordinate, 12, "UTC", evaluatedAt)
+        val report = recorder.finish(ForecastRefreshResult.Updated, evaluatedAt)
+        assertEquals(setOf(
+            ExactRunSourceIdentity(ForecastProvider.OPEN_METEO, ModelFamily.ECMWF_IFS, run),
+            ExactRunSourceIdentity(ForecastProvider.OPEN_METEO, ModelFamily.NOAA_GFS, run),
+        ), requested)
+        assertEquals(ForecastM4RunResults(4, 0, 1, 2), report.m4RunResults)
+        val stored = history.readSince(coordinate, evaluatedAt.minus(Duration.ofDays(30)))
+        assertEquals(ifs, stored.single { it.modelRun == run && it.modelFamily == ModelFamily.ECMWF_IFS })
+        assertEquals(gfs, stored.single { it.modelRun == run && it.modelFamily == ModelFamily.NOAA_GFS })
+        assertEquals(partial, stored.single { it.modelRun == partial.modelRun && it.modelFamily == partial.modelFamily })
+    }
+
+    @Test
     fun archiveFailurePreservesKnownHistoryCountAndReportsOnlyStageAndKind() = runBlocking {
         val run = Instant.parse("2026-09-21T00:00:00Z")
         val backingHistory = FakeHistoryStore(initial = listOf(storedRun(ModelFamily.NOAA_GFS, run)))
@@ -242,7 +293,7 @@ class M4VerificationEvidenceCoordinatorTest {
         val coordinator = M4VerificationEvidenceCoordinator(
             historyStore = history,
             observationStore = FakeObservationStore(),
-            exactRunSource = M4ExactRunSource { _, _, _, _, capturedAt ->
+            exactRunSource = M4ExactRunSource { _, _, _, _, capturedAt, _ ->
                 ExactRunAcquisitionResult(listOf(sourceForecast(ModelFamily.DWD_ICON, run, capturedAt)), emptyList())
             },
             stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> error("Unexpected catalog request") },
@@ -297,7 +348,7 @@ class M4VerificationEvidenceCoordinatorTest {
         val coordinator = M4VerificationEvidenceCoordinator(
             historyStore = history,
             observationStore = observations,
-            exactRunSource = M4ExactRunSource { _, _, _, _, _ ->
+            exactRunSource = M4ExactRunSource { _, _, _, _, _, _ ->
                 error("complete recent history must not reacquire exact runs")
             },
             stationCandidateSource = M4StationCandidateSource { _, _, _, _ ->
@@ -371,7 +422,7 @@ class M4VerificationEvidenceCoordinatorTest {
         val coordinator = M4VerificationEvidenceCoordinator(
             historyStore = history,
             observationStore = observations,
-            exactRunSource = M4ExactRunSource { _, _, _, _, _ ->
+            exactRunSource = M4ExactRunSource { _, _, _, _, _, _ ->
                 error("complete recent history must not reacquire exact runs")
             },
             stationCandidateSource = M4StationCandidateSource { _, _, _, _ ->
@@ -435,7 +486,7 @@ class M4VerificationEvidenceCoordinatorTest {
                     ),
                 ),
             ),
-            exactRunSource = M4ExactRunSource { _, _, _, _, _ ->
+            exactRunSource = M4ExactRunSource { _, _, _, _, _, _ ->
                 error("complete history must not require exact-run acquisition")
             },
             stationCandidateSource = M4StationCandidateSource { _, _, _, _ ->

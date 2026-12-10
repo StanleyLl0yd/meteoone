@@ -62,6 +62,7 @@ class ExactRunForecastAcquirer internal constructor(
         timeZoneId: String,
         modelRuns: List<Instant>,
         capturedAt: Instant = Instant.now(),
+        alreadyCaptured: Set<ExactRunSourceIdentity> = emptySet(),
     ): ExactRunAcquisitionResult {
         require(modelRuns.isNotEmpty()) {
             "Exact-run acquisition requires at least one model run"
@@ -87,6 +88,11 @@ class ExactRunForecastAcquirer internal constructor(
             }
         }
 
+        require(alreadyCaptured.all { identity ->
+            identity.provider == ForecastProvider.OPEN_METEO &&
+                identity.modelRun in sortedRuns && MODELS.any { it.modelFamily == identity.modelFamily }
+        }) { "Already-captured exact sources must belong to this acquisition" }
+
         val location = ForecastLocation(
             latitude = coordinate.latitude,
             longitude = coordinate.longitude,
@@ -96,12 +102,13 @@ class ExactRunForecastAcquirer internal constructor(
         val forecasts = mutableListOf<SourceForecast>()
         val failures = mutableListOf<ExactRunSourceIdentity>()
         sortedRuns.forEach { run ->
-            MODELS.forEach { model ->
+            MODELS.forEach modelLoop@{ model ->
                 val identity = ExactRunSourceIdentity(
                     provider = ForecastProvider.OPEN_METEO,
                     modelFamily = model.modelFamily,
                     modelRun = run,
                 )
+                if (identity in alreadyCaptured) return@modelLoop
                 try {
                     val forecast = source.fetch(
                         model = model,
