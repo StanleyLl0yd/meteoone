@@ -26,9 +26,14 @@ python3 -m research.forecast_benchmark.prospective \
   --capture prospective-capture.json --manifest prospective-manifest.json \
   --capture-sha256 CAPTURE_SHA256 --probe-sha PROBE_SHA \
   --artifact-id ARTIFACT_ID --artifact-created-at ARTIFACT_CREATED_AT_UTC \
-  --truth truth.tsv --truth-sha256 NORMALIZED_TRUTH_SHA256 --out paired-result.json
+  --truth pilot-truth/truth.tsv --truth-sha256 NORMALIZED_TRUTH_SHA256 \
+  --evaluation-sha EVALUATOR_SHA --out paired-result.json
 ```
 
-The scorer refuses to overwrite results. It emits per-grid/lead/parameter/interval-duration possible, observed, variant prediction-available, variant matched-available and common paired counts; MAE/RMSE/bias or mean wind-vector error and component bias. Explicit exact precipitation intervals and research-only complete contiguous hour sums are distinct strata. Generic precipitation has no documented duration and is never admitted. No extrapolation, interpolation, partial sums, trace-as-zero, cross-duration weight transfer or claim that multiple hours are statistically independent.
+The scorer verifies the raw source manifest, exact window plan, all raw payload hashes, fixed station distance, normalized row counts and raw archive progress beyond the verification window before producing metrics. It fails closed if publication is immature or input provenance differs. It refuses to overwrite results. It emits per-grid/lead/parameter/interval-duration possible, observed, variant prediction-available, variant matched-available and common paired counts; MAE/RMSE/bias or mean wind-vector error and component bias. Explicit exact precipitation intervals and research-only complete contiguous hour sums are distinct strata. Generic precipitation has no documented duration and is never admitted. No extrapolation, interpolation, partial sums, trace-as-zero, cross-duration weight transfer or claim that multiple hours are statistically independent.
+
+## Frozen pilot identity
+
+[Capture run 48507915150](https://github.com/StanleyLl0yd/meteoone/actions/runs/48507915150) completed successfully on native API 33 ARM64. The predeclared protocol was committed before capture at `b7053f125483dd0cb29448c86fb91a9058571654`; its unchanged copy is `PROSPECTIVE_PILOT_20261210.md`. The original artifact is [16384424840](https://github.com/StanleyLl0yd/meteoone/actions/runs/48507915150/artifacts/16384424840), created 2026-12-10T08:53:58Z, expires 2027-01-09T08:53:57Z. Archive SHA-256 `87cf0d33392c2afd8728e91b693b206c1c0dcc4b95548a18c4195b5a43c25875`; inner capture SHA-256 `9b02830eb50f3250b18747420b157707662065fdd9aefb8d8fa6ffc3a57de115`. Both 72-point horizons extend from 2026-12-10T09:00:00Z to 2026-12-13T08:00:00Z. All six forecast sources succeeded at both grids; delivered and equal forecast fields are identical in both captured records. This is a fallback/collection result, not a skill result. For source publication maturity, the raw series must progress through 2026-12-13T08:30:01Z.
 
 One issue at each of two selected public grids is a pipeline pilot, not a generalization test or adequate independent sample for significance. Missing and sparse outcomes are reported honestly. Do not tune the production weights on this pilot. Any follow-on independent evaluation must be predeclared with fresh evidence.

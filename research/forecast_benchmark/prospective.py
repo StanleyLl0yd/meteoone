@@ -27,6 +27,9 @@ TRUTH_COLUMNS = ("grid", "station_id", "kind", "start_at", "end_at",
                  "temperature_c", "pressure_hpa", "wind_speed_mps",
                  "wind_direction_degrees", "precipitation_mm")
 SOURCE_SHA = "5d561051dac4b456cc88108db4051ad789998bb3"
+TRUTH_ROOT = "https://noaa-ghcnh-pds.s3.amazonaws.com/hourly"
+COVERAGE_COLUMNS = ("grid", "station_id", "distance_km", "latest_raw_at",
+                    "retained_raw", "surface_count", "precipitation_count")
 
 
 def require(condition, message):
@@ -213,6 +216,48 @@ def read_truth(path, captures):
     return by_grid, digest(raw)
 
 
+def verify_truth_bundle(directory, captures, capture_sha, truth):
+    windows = truth_windows(captures)
+    expected_plan = "".join(f"{grid}\t{station}\t{start.isoformat()}\t{end.isoformat()}\n"
+                            for grid,station,start,end in windows).encode("utf-8")
+    plan = read_bounded_file(directory/"windows.tsv", 4096)
+    require(plan == expected_plan, "Observation window plan differs from frozen capture")
+    raw_manifest = read_bounded_file(directory/"source-manifest.json", 64*1024)
+    manifest = json.loads(raw_manifest)
+    require(manifest["capture_sha256"] == capture_sha and manifest["windows_sha256"] == digest(plan),
+            "Raw truth manifest does not match capture")
+    require(utc(manifest["collected_at"]) >= max(w[3] for w in windows), "Premature truth collection")
+    files = {"ghcnh-station-list.txt": (TRUTH_ROOT+"/doc/ghcnh-station-list.txt", 8*1024*1024)}
+    for _,station,start,end in windows:
+        require(start.year == end.year == 2026, "Unexpected year for fixed public pilot")
+        filename = f"GHCNh_{station}_2026.psv"
+        files[filename] = (f"{TRUTH_ROOT}/access/by-year/2026/psv/{filename}", 32*1024*1024)
+    require(set(manifest["files"]) == set(files), "Unexpected raw truth payload set")
+    for filename,(url,limit) in files.items():
+        raw = read_bounded_file(directory/filename,limit)
+        item = manifest["files"][filename]
+        require(item["url"] == url and item["bytes"] == len(raw) and item["sha256"] == digest(raw),
+                "Raw truth payload identity or hash mismatch")
+    coverage_raw = read_bounded_file(directory/"coverage.tsv", 4096)
+    reader = csv.DictReader(coverage_raw.decode("utf-8").splitlines(),delimiter="\t")
+    require(tuple(reader.fieldnames or ()) == COVERAGE_COLUMNS,"Wrong coverage schema")
+    coverage = list(reader)
+    require([r["grid"] for r in coverage] == [w[0] for w in windows], "Missing or unexpected coverage grids")
+    for row,(grid,station,_,end) in zip(coverage,windows,strict=True):
+        require(None not in row and all(v is not None for v in row.values()), "Malformed coverage row")
+        distance = finite(float(row["distance_km"]))
+        require(row["station_id"] == station and 0 <= distance <= 75, "Invalid truth station/distance")
+        require(bool(row["latest_raw_at"]) and utc(row["latest_raw_at"]) >= end,
+                "GHCNh archive has not yet progressed beyond the declared verification window")
+        retained, surface, precip = (int(row[k]) for k in ("retained_raw","surface_count","precipitation_count"))
+        require(0 <= surface <= retained and 0 <= precip <= retained*len(DURATIONS), "Invalid coverage counts")
+        require(surface == len(truth[grid].surface) and precip == len(truth[grid].precipitation),
+                "Normalized truth and coverage counts differ")
+    return {"source_manifest_sha256": digest(raw_manifest),
+            "coverage_sha256": digest(coverage_raw), "coverage": coverage,
+            "source_payloads": manifest["files"], "collected_at": manifest["collected_at"]}
+
+
 def nearest(truth, valid, name, frozen):
     candidates = [(abs(t-valid), t, p.surface(name)) for t,p in truth.surface.items()
                   if t > frozen and abs(t-valid) <= TOLERANCE and p.surface(name) is not None]
@@ -299,6 +344,7 @@ def score(capture, truth):
     return {"grid": capture.grid, "station_id": capture.station, "issue_completed_at": capture.issued.isoformat(),
             "artifact_frozen_at": capture.frozen.isoformat(), "future_valid_times": len(capture.eligible),
             "failed_sources": capture.failed_sources,
+            "delivered_equals_equal_for_evaluated_fields": capture.variants["delivered"] == capture.variants["equal"],
             "surface_observations": len(truth.surface), "precipitation_observations": len(truth.precipitation),
             "cells": [{"parameter": p, "lead_bucket": b, "method": m, "duration_minutes": d,
                        **cell.result(p)} for (p,b,m,d),cell in sorted(cells.items())]}
@@ -314,18 +360,23 @@ def main():
     parser.add_argument("--artifact-created-at", required=True, help="Verified GitHub artifact UTC timestamp")
     parser.add_argument("--truth", type=Path, required=True, help="Production-normalized public truth TSV")
     parser.add_argument("--truth-sha256", required=True, help="Digest of retained normalized truth")
+    parser.add_argument("--evaluation-sha", required=True, help="Exact checked-out evaluator/normalization source SHA")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    require(args.artifact_id > 0, "Invalid artifact identity")
+    require(args.artifact_id > 0 and re.fullmatch(r"[a-f0-9]{40}", args.evaluation_sha) is not None,
+            "Invalid artifact/evaluation identity")
+    require(args.truth.name == "truth.tsv", "Use the production-normalized truth bundle")
     frozen = utc(args.artifact_created_at)
     captures = read_capture(args.capture,args.manifest,args.capture_sha256,args.probe_sha,frozen)
     require(datetime.now(timezone.utc) >= max(w[3] for w in truth_windows(captures)),
             "Future verification window has not ended")
     truth, truth_sha = read_truth(args.truth,captures)
     require(truth_sha == args.truth_sha256, "Normalized truth digest mismatch")
+    provenance = verify_truth_bundle(args.truth.parent,captures,args.capture_sha256,truth)
     output = {"schema": 1, "claim": "two_public_grids_one_issue_pipeline_pilot_only",
               "capture_sha256": args.capture_sha256, "probe_sha": args.probe_sha,
-              "production_sha": SOURCE_SHA, "artifact_id": args.artifact_id,
+              "production_sha": SOURCE_SHA, "evaluation_sha": args.evaluation_sha,
+              "artifact_id": args.artifact_id, "truth_provenance": provenance,
               "truth_sha256": truth_sha, "records": [score(c,truth[c.grid]) for c in captures]}
     with args.out.open("x", encoding="utf-8") as stream:
         json.dump(output,stream,indent=2,sort_keys=True,allow_nan=False)

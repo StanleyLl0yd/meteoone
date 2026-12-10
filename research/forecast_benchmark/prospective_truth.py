@@ -8,9 +8,7 @@ from pathlib import Path
 
 from research.http_security import open_with_validated_redirects, read_bounded
 
-from .prospective import digest, read_capture, require, truth_windows, utc
-
-ROOT = "https://noaa-ghcnh-pds.s3.amazonaws.com/hourly"
+from .prospective import TRUTH_ROOT, digest, read_capture, require, truth_windows, utc
 YEAR = 2026
 
 
@@ -39,10 +37,10 @@ def prepare(captures, directory, capture_sha):
     require(all(a.year == b.year == YEAR for _,_,a,b in windows),
             "This fixed December pilot only supports the 2026 archive")
     directory.mkdir(parents=True, exist_ok=False)
-    files = [("ghcnh-station-list.txt", ROOT+"/doc/ghcnh-station-list.txt", 8*1024*1024)]
+    files = [("ghcnh-station-list.txt", TRUTH_ROOT+"/doc/ghcnh-station-list.txt", 8*1024*1024)]
     for _, station, _, _ in windows:
         filename = f"GHCNh_{station}_{YEAR}.psv"
-        files.append((filename, f"{ROOT}/access/by-year/{YEAR}/psv/{filename}", 32*1024*1024))
+        files.append((filename, f"{TRUTH_ROOT}/access/by-year/{YEAR}/psv/{filename}", 32*1024*1024))
     sources = {}
     for filename,url,limit in files:
         raw, meta = fetch(url,limit)
