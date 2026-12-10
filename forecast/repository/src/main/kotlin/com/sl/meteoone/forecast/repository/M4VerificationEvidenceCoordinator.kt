@@ -8,6 +8,7 @@ import com.sl.meteoone.core.database.VerificationObservationStore
 import com.sl.meteoone.core.database.VerificationSampleProducer
 import android.database.sqlite.SQLiteException
 import com.sl.meteoone.core.model.ForecastCoordinate
+import com.sl.meteoone.core.model.ForecastProvider
 import com.sl.meteoone.core.model.SourceForecast
 import com.sl.meteoone.core.model.ModelFamily
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticProbe
@@ -21,6 +22,7 @@ import com.sl.meteoone.forecast.domain.M4DiagnosticStage
 import com.sl.meteoone.forecast.domain.M4DiagnosticFailureKind
 import com.sl.meteoone.forecast.domain.NoOpForecastDiagnosticProbe
 import com.sl.meteoone.forecast.data.execution.ExactRunAcquisitionResult
+import com.sl.meteoone.forecast.data.execution.ExactRunSourceIdentity
 import com.sl.meteoone.forecast.data.execution.ExactRunForecastAcquirer
 import com.sl.meteoone.forecast.verification.VerificationWeightSampleSource
 import com.sl.meteoone.verification.data.ghcnh.GHCNH_SOURCE_ID
@@ -63,6 +65,7 @@ internal fun interface M4ExactRunSource {
         timeZoneId: String,
         modelRuns: List<Instant>,
         capturedAt: Instant,
+        alreadyCaptured: Set<ExactRunSourceIdentity>,
     ): ExactRunAcquisitionResult
 }
 
@@ -137,12 +140,21 @@ internal class M4VerificationEvidenceCoordinator(
         if (attemptedRunAcquisition) {
             diagnostics.m4Stage(M4DiagnosticStage.EXACT_RUN_ACQUISITION)
             runsToAcquire.forEach { lastAttempts[it] = evaluatedAt }
+            val alreadyCaptured = history.mapNotNull { stored ->
+                if (stored.modelRun in runsToAcquire && stored.isCompleteExactCapture(
+                        coordinate, elevationMeters, timeZoneId, evaluatedAt,
+                    )
+                ) {
+                    ExactRunSourceIdentity(stored.provider, stored.modelFamily, stored.modelRun)
+                } else null
+            }.toSet()
             val acquired = exactRunSource.acquire(
                 coordinate = coordinate,
                 elevationMeters = elevationMeters,
                 timeZoneId = timeZoneId,
                 modelRuns = runsToAcquire,
                 capturedAt = evaluatedAt,
+                alreadyCaptured = alreadyCaptured,
             )
             diagnostics.m4Stage(M4DiagnosticStage.HISTORY_ARCHIVE)
             val newForecasts = acquired.forecasts.filterNot { forecast ->
@@ -152,6 +164,7 @@ internal class M4VerificationEvidenceCoordinator(
                 acquired = acquired.forecasts.size,
                 failed = acquired.failedSources.size,
                 retained = acquired.forecasts.size - newForecasts.size,
+                skipped = alreadyCaptured.size,
             )
             historyStore.archive(
                 coordinate = coordinate,
@@ -366,13 +379,14 @@ internal fun productionM4VerificationEvidenceCoordinator(
         historyStore = historyStore,
         observationStore = observationStore,
         diagnostics = diagnostics,
-        exactRunSource = M4ExactRunSource { coordinate, elevation, timeZoneId, runs, capturedAt ->
+        exactRunSource = M4ExactRunSource { coordinate, elevation, timeZoneId, runs, capturedAt, alreadyCaptured ->
             exactRuns.acquire(
                 coordinate = coordinate,
                 elevationMeters = elevation,
                 timeZoneId = timeZoneId,
                 modelRuns = runs,
                 capturedAt = capturedAt,
+                alreadyCaptured = alreadyCaptured,
             )
         },
         stationCandidateSource = M4StationCandidateSource { coordinate, elevation, start, end ->
@@ -434,6 +448,25 @@ private fun Exception.toM4FailureKind(): M4DiagnosticFailureKind = when (this) {
     is IOException -> M4DiagnosticFailureKind.IO
     is SecurityException -> M4DiagnosticFailureKind.SECURITY
     else -> M4DiagnosticFailureKind.UNEXPECTED
+}
+
+private fun StoredVerificationForecastRun.isCompleteExactCapture(
+    target: ForecastCoordinate,
+    targetElevation: Int?,
+    targetTimeZone: String,
+    evaluatedAt: Instant,
+): Boolean {
+    if (provider != ForecastProvider.OPEN_METEO || modelFamily !in M4_MODEL_FAMILIES ||
+        coordinate != target || elevationMeters != targetElevation || timeZoneId != targetTimeZone ||
+        firstCapturedAt.isBefore(modelRun) || firstCapturedAt.isAfter(evaluatedAt) ||
+        hourly.size != 72
+    ) return false
+    val first = Duration.between(modelRun, hourly.first().validTime)
+    if (first != Duration.ZERO && first != Duration.ofHours(1)) return false
+    return hourly.withIndex().all { (index, point) ->
+        val lead = first.plusHours(index.toLong())
+        point.leadTime == lead && point.validTime == modelRun.plus(lead)
+    }
 }
 
 private fun StoredVerificationForecastRun.covers(forecast: SourceForecast): Boolean {

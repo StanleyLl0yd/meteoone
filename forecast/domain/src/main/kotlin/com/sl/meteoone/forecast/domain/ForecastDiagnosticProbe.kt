@@ -22,7 +22,7 @@ interface ForecastDiagnosticProbe {
     fun m4StoredRuns(count: Int) {}
     fun m4Evidence(observationCount: Int, samples: Map<ForecastWeightParameter, Int>) {}
     fun m4Stage(stage: M4DiagnosticStage) {}
-    fun m4RunResults(acquired: Int, failed: Int, retained: Int) {}
+    fun m4RunResults(acquired: Int, failed: Int, retained: Int, skipped: Int = 0) {}
     fun m4Failure(kind: M4DiagnosticFailureKind = M4DiagnosticFailureKind.UNEXPECTED) {}
     fun refreshTiming(stage: ForecastDiagnosticTiming, elapsedMillis: Long) {}
 }
