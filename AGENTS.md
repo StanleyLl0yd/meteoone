@@ -43,6 +43,20 @@ Current product sequence is defined by `ROADMAP.md`. The accepted Android-only d
 
 Do not implement later roadmap milestones merely because the architecture could support them.
 
+## Development strategy
+
+**Product-First, Forecast-Accuracy-Driven, Evidence-Based, Resource-Efficient, Autonomous, Release-Oriented Development.**
+
+Deliver a reliable, useful weather forecast, not an ever-growing collection of experiments or features. Follow the active milestone and the [forecast quality protocol](docs/research/FORECAST_QUALITY.md).
+
+- First complete physical M4 acceptance in #303: real observation acquisition, automatic historical accumulation, QC/matching and truthful weight/fallback diagnostics. Retain the completed M1-M4 implementation and the cancelled M5 decision. M6 begins only after the open M4 acceptance gate is satisfied.
+- Prioritize measurable delivered forecast skill, reliable current forecasts and offline behavior, precipitation evidence, and measured device resource efficiency. Evaluate the actual fused forecast against individual model families and the unchanged equal-family baseline on independent matched evidence. Do not equate functioning verification with improved accuracy.
+- Preserve current forecast availability when historical verification is unavailable or expensive. Investigate demonstrated source/data gaps and bottlenecks before changing algorithms, thresholds or architecture.
+- Use existing evidence, tooling, tests and reproducible public data. Prefer small, end-to-end improvements to repeated research, speculative refactoring, unnecessary dependencies or feature expansion.
+- Continue autonomously through implementation, relevant tests, remediation, protected PR integration, exact-main verification and authorized signed release delivery. Respect independent review, security and physical acceptance gates. If blocked by a genuine external requirement, continue independent work within the active scope; request owner action only where necessary.
+- Maintain a concise persistent GitHub checkpoint (currently #303, then the active milestone tracking issue), including verified SHA, pending gates, evidence links and concrete next actions. Do not repeat completed work or unchanged verification; perform all mandatory repository-wide audits in full.
+- Deliver M6 and M7 without expanding the approved 1.0 feature scope. Keep later features in M8/M9; transition to maintenance when the approved scope is complete.
+
 ## Product invariants
 
 Preserve these unless the owner explicitly changes them:
