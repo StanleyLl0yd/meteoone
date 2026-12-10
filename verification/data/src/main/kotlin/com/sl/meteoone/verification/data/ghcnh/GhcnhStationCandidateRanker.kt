@@ -14,7 +14,7 @@ private const val EARTH_RADIUS_KM = 6371.0088
 class GhcnhStationCandidateRanker(
     private val maxDistanceKm: Double = 75.0,
     private val maxElevationDeltaMeters: Double = 300.0,
-    private val maxCandidates: Int = DEFAULT_MAX_CANDIDATES,
+    internal val maxCandidates: Int = DEFAULT_MAX_CANDIDATES,
 ) {
     init {
         require(maxDistanceKm.isFinite() && maxDistanceKm > 0.0) {
@@ -74,6 +74,13 @@ class GhcnhStationCandidateRanker(
         targetElevationMeters: Int?,
         stations: List<GhcnhStationMetadata>,
     ): List<GhcnhStationCandidate> =
+        rankAll(target, targetElevationMeters, stations).take(maxCandidates)
+
+    internal fun rankAll(
+        target: ForecastCoordinate,
+        targetElevationMeters: Int?,
+        stations: List<GhcnhStationMetadata>,
+    ): List<GhcnhStationCandidate> =
         stations.asSequence()
             .mapNotNull { station ->
                 candidate(
@@ -87,7 +94,6 @@ class GhcnhStationCandidateRanker(
                     .thenBy { it.elevationDeltaMeters ?: 0.0 }
                     .thenBy { it.station.stationId },
             )
-            .take(maxCandidates)
             .toList()
 
     private fun candidate(

@@ -82,6 +82,27 @@ class GhcnhStationCandidateSourceTest {
     }
 
     @Test
+    fun availabilityFailureKeepsDistanceRankedCatalogAndReportsOnlyFixedStage() {
+        val body = stationLine("RSM00026063", "59.9667", "30.3000", "4.0", "TEST").toByteArray()
+        val requests = mutableListOf<BoundedHttpsRequest>()
+        val issues = mutableListOf<GhcnhDiagnosticIssue>()
+        val transport = BoundedHttpsTransport { request ->
+            requests += request
+            object : BoundedHttpsCall {
+                override fun execute(): BoundedHttpsResult =
+                    if (request.uri.rawQuery == null) success(body) else success("unavailable".toByteArray(), 503)
+                override fun cancel() = Unit
+            }
+        }
+        val source = GhcnhStationCandidateSource(transport, onIssue = issues::add)
+        val result = assertIs<GhcnhStationCandidatesResult.Available>(source.candidates(target, null, 2026..2026))
+        assertEquals(listOf("RSM00026063"), result.candidates.map { it.station.stationId })
+        assertEquals(2, requests.size)
+        assertEquals(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.AVAILABILITY_DOWNLOAD, GhcnhDiagnosticReason.HTTP_STATUS,
+            503, GhcnhEndpoint.NODD), issues.single())
+    }
+
+    @Test
     fun transportHttpAndMalformedCatalogFailuresAreUnavailable() {
         val transportFailure = GhcnhStationCandidateSource(
             RecordingTransport(

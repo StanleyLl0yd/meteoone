@@ -16,6 +16,7 @@ import com.sl.meteoone.core.model.HourlyWeatherPoint
 import com.sl.meteoone.core.model.ModelFamily
 import com.sl.meteoone.core.model.SourceForecast
 import com.sl.meteoone.forecast.data.execution.ExactRunAcquisitionResult
+import com.sl.meteoone.forecast.data.execution.ExactRunSourceIdentity
 import com.sl.meteoone.forecast.domain.M4DiagnosticStage
 import com.sl.meteoone.forecast.domain.M4DiagnosticFailureKind
 import com.sl.meteoone.verification.data.ghcnh.GHCNH_SOURCE_ID
@@ -85,7 +86,7 @@ class M4VerificationEvidenceCoordinatorTest {
                     failedSources = emptyList(),
                 )
             },
-            stationCandidateSource = M4StationCandidateSource { _, _ ->
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ ->
                 error("stored usable station must avoid station-catalog network work")
             },
             observationSource = M4ObservationSource { _, _, _ ->
@@ -111,6 +112,64 @@ class M4VerificationEvidenceCoordinatorTest {
         assertEquals(1, history.archiveCalls)
         assertEquals(6, producer.producedForecasts.size)
         assertEquals(0, observations.archiveCalls)
+    }
+
+    @Test
+    fun repeatedIncompleteDatesAdvanceThenBecomeRetryableAfterCooldown() = runBlocking {
+        val history = FakeHistoryStore()
+        val requests = mutableListOf<List<Instant>>()
+        val coordinator = M4VerificationEvidenceCoordinator(
+            historyStore = history,
+            observationStore = FakeObservationStore(),
+            exactRunSource = M4ExactRunSource { _, _, _, runs, capturedAt ->
+                requests += runs
+                ExactRunAcquisitionResult(
+                    runs.map { sourceForecast(ModelFamily.NOAA_GFS, it, capturedAt) },
+                    runs.flatMap { run -> listOf(ModelFamily.DWD_ICON, ModelFamily.ECMWF_IFS).map {
+                        ExactRunSourceIdentity(ForecastProvider.OPEN_METEO, it, run)
+                    } },
+                )
+            },
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> GhcnhStationCandidatesResult.Unavailable },
+            observationSource = M4ObservationSource { _, _, _ -> error("No candidates") },
+        )
+        coordinator.prepareSamples(coordinate, 12, "UTC", evaluatedAt)
+        coordinator.prepareSamples(coordinate, 12, "UTC", evaluatedAt.plusSeconds(60))
+        assertEquals(2, requests.size)
+        assertEquals(4, requests.flatten().distinct().size)
+        assertEquals(4, history.readSince(coordinate, evaluatedAt.minus(Duration.ofDays(30))).size)
+        coordinator.prepareSamples(coordinate, 12, "UTC", evaluatedAt.plusSeconds(3600))
+        assertTrue(requests.first().last() in requests.last())
+        assertTrue(requests.last().any { it !in requests.take(2).flatten() })
+    }
+
+    @Test
+    fun olderRealObservationsGuideAcquisitionEvenAfterRecentHistoryTargetIsReached() = runBlocking {
+        val newest = Instant.parse("2026-09-21T00:00:00Z")
+        val complete = (0L until 14L).flatMap { offset ->
+            M4_MODEL_TEST_FAMILIES.map { storedRun(it, newest.minus(Duration.ofDays(offset))) }
+        }
+        val observed = newest.minus(Duration.ofDays(18)).plus(Duration.ofHours(12))
+        val history = FakeHistoryStore(complete)
+        var requested = emptyList<Instant>()
+        val coordinator = M4VerificationEvidenceCoordinator(
+            historyStore = history,
+            observationStore = FakeObservationStore(listOf(
+                StoredVerificationObservationSeries(station, listOf(surface(station, observed)), emptyList()),
+            )),
+            exactRunSource = M4ExactRunSource { _, _, _, runs, capturedAt ->
+                requested = runs
+                ExactRunAcquisitionResult(runs.flatMap { run ->
+                    M4_MODEL_TEST_FAMILIES.map { sourceForecast(it, run, capturedAt) }
+                }, emptyList())
+            },
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> GhcnhStationCandidatesResult.Unavailable },
+            observationSource = M4ObservationSource { _, _, _ -> error("No candidates") },
+        )
+        coordinator.prepareSamples(coordinate, 12, "UTC", evaluatedAt)
+        assertEquals(2, requested.size)
+        assertTrue(requested.all { !observed.isBefore(it) && !observed.isAfter(it.plus(Duration.ofHours(72))) })
+        assertTrue(requested.none { run -> complete.any { it.modelRun == run } })
     }
 
     @Test
@@ -153,7 +212,7 @@ class M4VerificationEvidenceCoordinatorTest {
                     failedSources = emptyList(),
                 )
             },
-            stationCandidateSource = M4StationCandidateSource { _, _ -> error("Unexpected catalog request") },
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> error("Unexpected catalog request") },
             observationSource = M4ObservationSource { _, _, _ -> error("Unexpected observation request") },
             sampleProducer = producer,
             diagnostics = recorder,
@@ -186,7 +245,7 @@ class M4VerificationEvidenceCoordinatorTest {
             exactRunSource = M4ExactRunSource { _, _, _, _, capturedAt ->
                 ExactRunAcquisitionResult(listOf(sourceForecast(ModelFamily.DWD_ICON, run, capturedAt)), emptyList())
             },
-            stationCandidateSource = M4StationCandidateSource { _, _ -> error("Unexpected catalog request") },
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> error("Unexpected catalog request") },
             observationSource = M4ObservationSource { _, _, _ -> error("Unexpected observation request") },
             diagnostics = recorder,
         )
@@ -241,7 +300,7 @@ class M4VerificationEvidenceCoordinatorTest {
             exactRunSource = M4ExactRunSource { _, _, _, _, _ ->
                 error("complete recent history must not reacquire exact runs")
             },
-            stationCandidateSource = M4StationCandidateSource { _, _ ->
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ ->
                 candidateCalls += 1
                 GhcnhStationCandidatesResult.Available(listOf(candidate))
             },
@@ -315,7 +374,7 @@ class M4VerificationEvidenceCoordinatorTest {
             exactRunSource = M4ExactRunSource { _, _, _, _, _ ->
                 error("complete recent history must not reacquire exact runs")
             },
-            stationCandidateSource = M4StationCandidateSource { _, _ ->
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ ->
                 candidateCalls += 1
                 GhcnhStationCandidatesResult.Available(listOf(candidate))
             },
@@ -379,7 +438,7 @@ class M4VerificationEvidenceCoordinatorTest {
             exactRunSource = M4ExactRunSource { _, _, _, _, _ ->
                 error("complete history must not require exact-run acquisition")
             },
-            stationCandidateSource = M4StationCandidateSource { _, _ ->
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ ->
                 error("usable stored station must avoid candidate discovery")
             },
             observationSource = M4ObservationSource { _, _, _ ->

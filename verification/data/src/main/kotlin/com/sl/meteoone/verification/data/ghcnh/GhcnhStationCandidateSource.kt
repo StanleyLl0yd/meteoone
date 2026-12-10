@@ -33,6 +33,7 @@ class GhcnhStationCandidateSource internal constructor(
     private data class CachedCandidates(
         val target: ForecastCoordinate,
         val elevation: Int?,
+        val years: IntRange?,
         val fetchedAt: Instant,
         val result: GhcnhStationCandidatesResult.Available,
     )
@@ -42,10 +43,11 @@ class GhcnhStationCandidateSource internal constructor(
     fun candidates(
         target: ForecastCoordinate,
         targetElevationMeters: Int?,
+        availabilityYears: IntRange? = null,
     ): GhcnhStationCandidatesResult {
         val current = now()
         cached?.let {
-            if (it.target == target && it.elevation == targetElevationMeters &&
+            if (it.target == target && it.elevation == targetElevationMeters && it.years == availabilityYears &&
                 !current.isBefore(it.fetchedAt) && current.isBefore(it.fetchedAt.plus(Duration.ofHours(1)))
             ) return it.result
         }
@@ -61,12 +63,15 @@ class GhcnhStationCandidateSource internal constructor(
             return GhcnhStationCandidatesResult.Unavailable
         }
 
-        val ranked = ranker.rank(target, targetElevationMeters, stations)
+        val eligible = ranker.rankAll(target, targetElevationMeters, stations)
+        val ranked = if (availabilityYears == null) eligible.take(ranker.maxCandidates) else {
+            GhcnhAnnualAvailability(transport, onIssue).prioritize(eligible, availabilityYears).take(ranker.maxCandidates)
+        }
         if (ranked.isEmpty()) {
             onIssue(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.STATION_SELECTION, GhcnhDiagnosticReason.NO_ELIGIBLE_STATIONS))
         }
         val result = GhcnhStationCandidatesResult.Available(ranked)
-        cached = CachedCandidates(target, targetElevationMeters, current, result)
+        cached = CachedCandidates(target, targetElevationMeters, availabilityYears, current, result)
         return result
     }
 

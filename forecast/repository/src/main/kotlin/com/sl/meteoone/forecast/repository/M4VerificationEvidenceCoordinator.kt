@@ -48,6 +48,8 @@ private const val M4_RUN_LOOKBACK_DAYS = 30L
 private val M4_SAMPLE_WINDOW: Duration = Duration.ofDays(M4_RUN_LOOKBACK_DAYS)
 private val M4_OBSERVATION_REFRESH_AGE: Duration = Duration.ofDays(7)
 private val M4_PUBLICATION_GUARD: Duration = Duration.ofHours(7)
+private val M4_RETRY_COOLDOWN: Duration = Duration.ofHours(1)
+private val M4_FORECAST_HORIZON: Duration = Duration.ofHours(72)
 private val M4_MODEL_FAMILIES = setOf(
     ModelFamily.ECMWF_IFS,
     ModelFamily.DWD_ICON,
@@ -68,6 +70,8 @@ internal fun interface M4StationCandidateSource {
     fun candidates(
         coordinate: ForecastCoordinate,
         elevationMeters: Int?,
+        startInclusive: Instant,
+        endExclusive: Instant,
     ): GhcnhStationCandidatesResult
 }
 
@@ -98,6 +102,9 @@ internal class M4VerificationEvidenceCoordinator(
     private val storedStationRanker: GhcnhStationCandidateRanker = GhcnhStationCandidateRanker(),
     private val diagnostics: ForecastDiagnosticProbe = NoOpForecastDiagnosticProbe,
 ) : M4VerificationEvidenceSource {
+    private var attemptCoordinate: ForecastCoordinate? = null
+    private val lastAttempts = mutableMapOf<Instant, Instant>()
+
     override suspend fun prepareSamples(
         coordinate: ForecastCoordinate,
         elevationMeters: Int?,
@@ -108,13 +115,28 @@ internal class M4VerificationEvidenceCoordinator(
         diagnostics.m4Stage(M4DiagnosticStage.HISTORY_READ)
         var history = historyStore.readSince(coordinate, fromInclusive)
         diagnostics.m4StoredRuns(history.size)
+        diagnostics.m4Stage(M4DiagnosticStage.OBSERVATION_READ)
+        var observations = readBestStoredSeries(
+            coordinate = coordinate,
+            elevationMeters = elevationMeters,
+            fromInclusive = fromInclusive,
+            endInclusive = evaluatedAt,
+        )
         diagnostics.m4Stage(M4DiagnosticStage.RUN_PLANNING)
-        val runsToAcquire = planRunsToAcquire(history, evaluatedAt)
+        if (attemptCoordinate != coordinate) {
+            lastAttempts.clear()
+            attemptCoordinate = coordinate
+        }
+        lastAttempts.entries.removeAll { (run, attemptedAt) ->
+            run.isBefore(fromInclusive) || attemptedAt.isAfter(evaluatedAt)
+        }
+        val runsToAcquire = planRunsToAcquire(history, observations, evaluatedAt, lastAttempts)
         val attemptedRunAcquisition = runsToAcquire.isNotEmpty()
         diagnostics.m4RunAcquisition(attemptedRunAcquisition)
 
         if (attemptedRunAcquisition) {
             diagnostics.m4Stage(M4DiagnosticStage.EXACT_RUN_ACQUISITION)
+            runsToAcquire.forEach { lastAttempts[it] = evaluatedAt }
             val acquired = exactRunSource.acquire(
                 coordinate = coordinate,
                 elevationMeters = elevationMeters,
@@ -140,13 +162,6 @@ internal class M4VerificationEvidenceCoordinator(
             diagnostics.m4StoredRuns(history.size)
         }
 
-        diagnostics.m4Stage(M4DiagnosticStage.OBSERVATION_READ)
-        var observations = readBestStoredSeries(
-            coordinate = coordinate,
-            elevationMeters = elevationMeters,
-            fromInclusive = fromInclusive,
-            endInclusive = evaluatedAt,
-        )
         val shouldRefreshObservations =
             observations == null ||
                 (
@@ -235,7 +250,7 @@ internal class M4VerificationEvidenceCoordinator(
         if (!startInclusive.isBefore(endExclusive)) return null
         diagnostics.m4Stage(M4DiagnosticStage.STATION_ACQUISITION)
         val candidates = when (
-            val result = stationCandidateSource.candidates(coordinate, elevationMeters)
+            val result = stationCandidateSource.candidates(coordinate, elevationMeters, startInclusive, endExclusive)
         ) {
             is GhcnhStationCandidatesResult.Available -> result.candidates
             GhcnhStationCandidatesResult.Unavailable -> return null
@@ -360,10 +375,11 @@ internal fun productionM4VerificationEvidenceCoordinator(
                 capturedAt = capturedAt,
             )
         },
-        stationCandidateSource = M4StationCandidateSource { coordinate, elevation ->
+        stationCandidateSource = M4StationCandidateSource { coordinate, elevation, start, end ->
             stationCandidates.candidates(
                 target = coordinate,
                 targetElevationMeters = elevation,
+                availabilityYears = start.atOffset(ZoneOffset.UTC).year..end.minusNanos(1).atOffset(ZoneOffset.UTC).year,
             )
         },
         observationSource = M4ObservationSource { candidates, start, end ->
@@ -380,6 +396,8 @@ private fun GhcnhDiagnosticIssue.toForecastDiagnostic(): ForecastDiagnosticFailu
     stage = when (stage) {
         GhcnhDiagnosticStage.CATALOG_DOWNLOAD -> ForecastDiagnosticStage.GHCNH_CATALOG_DOWNLOAD
         GhcnhDiagnosticStage.CATALOG_PARSE -> ForecastDiagnosticStage.GHCNH_CATALOG_PARSE
+        GhcnhDiagnosticStage.AVAILABILITY_DOWNLOAD -> ForecastDiagnosticStage.GHCNH_AVAILABILITY_DOWNLOAD
+        GhcnhDiagnosticStage.AVAILABILITY_PARSE -> ForecastDiagnosticStage.GHCNH_AVAILABILITY_PARSE
         GhcnhDiagnosticStage.STATION_SELECTION -> ForecastDiagnosticStage.GHCNH_STATION_SELECTION
         GhcnhDiagnosticStage.YEAR_DOWNLOAD -> ForecastDiagnosticStage.GHCNH_YEAR_DOWNLOAD
         GhcnhDiagnosticStage.YEAR_PARSE -> ForecastDiagnosticStage.GHCNH_YEAR_PARSE
@@ -428,7 +446,9 @@ private fun StoredVerificationForecastRun.covers(forecast: SourceForecast): Bool
 
 private fun planRunsToAcquire(
     history: List<StoredVerificationForecastRun>,
+    observations: StoredVerificationObservationSeries?,
     evaluatedAt: Instant,
+    lastAttempts: Map<Instant, Instant>,
 ): List<Instant> {
     val completeRuns = history
         .groupBy(StoredVerificationForecastRun::modelRun)
@@ -447,21 +467,33 @@ private fun planRunsToAcquire(
             .minusDays(dayOffset)
             .atStartOfDay()
             .toInstant(ZoneOffset.UTC)
-    }
+    }.filterNot { it.isBefore(evaluatedAt.minus(M4_SAMPLE_WINDOW)) }
 
+    val completeRecent = completeRuns.intersect(recentRuns.toSet())
+    val due = recentRuns.filter { run ->
+        run !in completeRecent && lastAttempts[run]?.let { attemptedAt ->
+            !evaluatedAt.isBefore(attemptedAt.plus(M4_RETRY_COOLDOWN))
+        } != false
+    }.sortedWith(compareBy<Instant> { lastAttempts[it] != null }.thenBy { lastAttempts[it] })
+    val observationTimes = observations?.let { series ->
+        series.surfaceObservations.map { it.observedAt } +
+            series.precipitationObservations.map { it.interval.end }
+    }.orEmpty()
+    val overlapping = recentRuns.filter { run ->
+        val end = run.plus(M4_FORECAST_HORIZON)
+        observationTimes.any { !it.isBefore(run) && !it.isAfter(end) }
+    }
     val selected = linkedSetOf<Instant>()
     val latest = recentRuns.first()
-    if (latest !in completeRuns) selected += latest
+    if (latest in due) selected += latest
 
-    if (completeRuns.size < M4_TARGET_COMPLETE_RUNS) {
-        recentRuns.forEach { run ->
-            if (selected.size >= M4_MAX_RUNS_PER_REFRESH) return@forEach
-            if (run !in completeRuns) selected += run
-        }
+    if (completeRecent.intersect(overlapping.toSet()).size < minOf(M4_TARGET_COMPLETE_RUNS, overlapping.size)) {
+        selected += due.filter { it in overlapping && it !in selected }.take(M4_MAX_RUNS_PER_REFRESH - selected.size)
     }
-    return selected
-        .take(M4_MAX_RUNS_PER_REFRESH)
-        .sorted()
+    if (completeRecent.size < M4_TARGET_COMPLETE_RUNS && selected.size < M4_MAX_RUNS_PER_REFRESH) {
+        selected += due.filterNot { it in selected }.take(M4_MAX_RUNS_PER_REFRESH - selected.size)
+    }
+    return selected.sorted()
 }
 
 private fun StoredVerificationObservationSeries.boundedAt(
