@@ -30,6 +30,37 @@ class GhcnhObservationSource internal constructor(
     }
 
     private val missingYears = linkedMapOf<Pair<String, Int>, Instant>()
+    private val unsuccessfulCandidates = linkedMapOf<Pair<String, IntRange>, Instant>()
+
+    @Synchronized
+    private fun retryOrder(
+        candidates: List<GhcnhStationCandidate>,
+        years: IntRange,
+        at: Instant,
+    ): List<GhcnhStationCandidate> {
+        unsuccessfulCandidates.entries.removeAll { (_, triedAt) ->
+            at.isBefore(triedAt) || !at.isBefore(triedAt.plus(MISSING_YEAR_TTL))
+        }
+        return candidates.sortedWith(
+            compareBy<GhcnhStationCandidate> { unsuccessfulCandidates[it.station.stationId to years] != null }
+                .thenBy { unsuccessfulCandidates[it.station.stationId to years] },
+        )
+    }
+
+    @Synchronized
+    private fun rememberUnsuccessful(stationId: String, years: IntRange) {
+        val key = stationId to years
+        unsuccessfulCandidates.remove(key)
+        if (unsuccessfulCandidates.size >= MAX_MISSING_YEARS) {
+            unsuccessfulCandidates.remove(unsuccessfulCandidates.keys.first())
+        }
+        unsuccessfulCandidates[key] = now()
+    }
+
+    @Synchronized
+    private fun forgetUnsuccessful(stationId: String, years: IntRange) {
+        unsuccessfulCandidates.remove(stationId to years)
+    }
 
     @Synchronized
     private fun recentlyMissing(stationId: String, year: Int, at: Instant): Boolean {
@@ -70,7 +101,7 @@ class GhcnhObservationSource internal constructor(
         val years = requestedYears(startInclusive, endExclusive)
         val current = now()
         var attempted = 0
-        for (candidate in candidates) {
+        for (candidate in retryOrder(candidates, years, current)) {
             if (attempted >= MAX_OBSERVATION_CANDIDATES) break
             val pendingYears = years.filterNot { year ->
                 recentlyMissing(candidate.station.stationId, year, current).also { missing ->
@@ -101,10 +132,16 @@ class GhcnhObservationSource internal constructor(
                 throw error
             }
             if (series.hasUsableEvidence) {
+                forgetUnsuccessful(candidate.station.stationId, years)
                 return GhcnhObservationsResult.Available(series)
             }
             if (parsedYear) {
                 onIssue(GhcnhDiagnosticIssue(GhcnhDiagnosticStage.NORMALIZATION, GhcnhDiagnosticReason.NO_USABLE_OBSERVATIONS))
+            }
+            // A failed attempt changes retry order, not observation eligibility.
+            val checkedAt = now()
+            if (pendingYears.any { !recentlyMissing(candidate.station.stationId, it, checkedAt) }) {
+                rememberUnsuccessful(candidate.station.stationId, years)
             }
         }
         return GhcnhObservationsResult.Unavailable

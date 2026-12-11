@@ -15,4 +15,10 @@ The certificate is published by [HARICA](https://repo.harica.gr/certs/HARICA-TLS
 
 ## Consequences
 
-The supplemental trust applies to one provider hostname on devices missing the root. When ECMWF changes its CA chain, recheck compatibility and remove this supplemental anchor if the supported Android trust stores validate the replacement chain.
+The supplemental trust applies to one provider hostname on devices missing the roots. When ECMWF changes its CA chain, recheck compatibility and remove this supplemental anchor if the supported Android trust stores validate the replacement chain.
+
+## 2026-12-11 ECC chain compatibility amendment
+
+Physical v0.4.7 diagnostics and native Android API 33 runs [48600539698](https://github.com/StanleyLl0yd/meteoone/actions/runs/48600539698) and [48603229445](https://github.com/StanleyLl0yd/meteoone/actions/runs/48603229445) reported ECMWF index IO_TLS. The latter captured a valid public Linux TLS chain through GEANT TLS ECC 1 to HARICA TLS ECC Root CA 2021, leaf valid from 2026-12-01 to 2027-06-18. This makes missing ECC trust the testable hypothesis; the TLS category alone does not establish the Android root cause. The AWS replica probe returned HTTP 503 and is not adopted.
+
+Extend the existing exact-host supplemental trust policy to the public HARICA TLS ECC Root CA 2021 while retaining the existing RSA root for compatibility with the earlier observed chain. The ECC PEM is copied from the Debian system CA bundle, independently identified by [Mozilla CCADB inclusion case 00000730](https://ccadb.my.salesforce-sites.com/mozilla/PrintViewForCase?CaseNumber=00000730) and the [HARICA public 2021 hierarchy announcement](https://news.harica.gr/article/2021_harica_tls_roots/). Expected DER SHA-256: `3f99cc474acfce4dfed58794665e478d1547739f2e780f1bb4ca9b133097d401`. Preserve the exact hostname, system CAs, cleartext denial, platform hostname/chain validation and existing Certificate Transparency configuration. No user trust, globally added CA, leaf pin, bypass or new transport. Require checksum regression and the original strict native Android refresh gate on the exact candidate before integration; if it fails, do not claim a TLS fix. Physical #303 remains separate.

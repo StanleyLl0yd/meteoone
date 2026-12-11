@@ -14,6 +14,8 @@ GITIGNORE = Path(".gitignore")
 VERIFIED_PUBLIC_TLS_CERTIFICATES = {
     "app/src/main/res/raw/harica_tls_rsa_root_ca_2021.pem":
         "05e0ebf9643197ccf8036cdd86a2ee14292c2a077dbe06435ed30369b8762564",
+    "app/src/main/res/raw/harica_tls_ecc_root_ca_2021.pem":
+        "c6dc63e98b3a5e6a595c7d583a9c47c5efb6d316957466fd16c785b423eacf37",
 }
 
 REQUIRED_IGNORE_PATTERNS = frozenset(
