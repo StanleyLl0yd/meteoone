@@ -7,7 +7,10 @@ from xml.etree import ElementTree
 
 APP = Path(__file__).resolve().parents[2] / "app/src/main"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
-CA = "harica_tls_rsa_root_ca_2021"
+CAS = {
+    "harica_tls_rsa_root_ca_2021": "d95d0e8eda79525bf9beb11b14d2100d3294985f0c62d9fabd9cd999eccb7b1d",
+    "harica_tls_ecc_root_ca_2021": "3f99cc474acfce4dfed58794665e478d1547739f2e780f1bb4ca9b133097d401",
+}
 
 
 class NetworkSecurityConfigTest(unittest.TestCase):
@@ -32,11 +35,14 @@ class NetworkSecurityConfigTest(unittest.TestCase):
         self.assertEqual(ecmwf.find("certificateTransparency").get("enabled"), "true")
         self.assertEqual(
             [certificate.get("src") for certificate in ecmwf.findall("trust-anchors/certificates")],
-            ["system", f"@raw/{CA}"],
+            ["system", *(f"@raw/{name}" for name in CAS)],
         )
 
-    def test_bundled_ca_matches_harica_public_root(self):
-        pem = (APP / f"res/raw/{CA}.pem").read_text(encoding="ascii")
-        self.assertEqual(pem.count("-----BEGIN CERTIFICATE-----"), 1)
-        digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
-        self.assertEqual(digest, "d95d0e8eda79525bf9beb11b14d2100d3294985f0c62d9fabd9cd999eccb7b1d")
+    def test_bundled_cas_match_harica_public_roots(self):
+        for name, expected in CAS.items():
+            with self.subTest(root=name):
+                pem = (APP / f"res/raw/{name}.pem").read_text(encoding="ascii")
+                self.assertEqual(pem.count("-----BEGIN CERTIFICATE-----"), 1)
+                self.assertEqual(pem.count("-----END CERTIFICATE-----"), 1)
+                digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+                self.assertEqual(digest, expected)
