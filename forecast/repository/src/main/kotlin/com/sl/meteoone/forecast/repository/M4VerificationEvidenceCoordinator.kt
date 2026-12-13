@@ -43,6 +43,10 @@ import java.time.ZoneOffset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 private const val M4_TARGET_COMPLETE_RUNS = 14
 private const val M4_MAX_RUNS_PER_REFRESH = 2
@@ -108,6 +112,19 @@ internal class M4VerificationEvidenceCoordinator(
     private var attemptCoordinate: ForecastCoordinate? = null
     private val lastAttempts = mutableMapOf<Instant, Instant>()
 
+    suspend fun prepareStoredSamples(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        evaluatedAt: Instant,
+    ): List<VerificationSample> {
+        val from = evaluatedAt.minus(M4_SAMPLE_WINDOW)
+        val observations = readBestStoredSeries(coordinate, elevationMeters, from, evaluatedAt)
+            ?: return emptyList()
+        return historyStore.readSince(coordinate, from)
+            .filter { !it.firstCapturedAt.isAfter(evaluatedAt) }
+            .flatMap { sampleProducer.produce(it, observations) }
+    }
+
     override suspend fun prepareSamples(
         coordinate: ForecastCoordinate,
         elevationMeters: Int?,
@@ -156,6 +173,7 @@ internal class M4VerificationEvidenceCoordinator(
                 capturedAt = evaluatedAt,
                 alreadyCaptured = alreadyCaptured,
             )
+            currentCoroutineContext().ensureActive()
             diagnostics.m4Stage(M4DiagnosticStage.HISTORY_ARCHIVE)
             val newForecasts = acquired.forecasts.filterNot { forecast ->
                 history.any { stored -> stored.covers(forecast) }
@@ -268,6 +286,7 @@ internal class M4VerificationEvidenceCoordinator(
             is GhcnhStationCandidatesResult.Available -> result.candidates
             GhcnhStationCandidatesResult.Unavailable -> return null
         }
+        currentCoroutineContext().ensureActive()
         diagnostics.m4Stage(M4DiagnosticStage.OBSERVATION_ACQUISITION)
         val series = when (
             val result = observationSource.observations(
@@ -280,6 +299,7 @@ internal class M4VerificationEvidenceCoordinator(
             GhcnhObservationsResult.Unavailable -> return null
         }
 
+        currentCoroutineContext().ensureActive()
         diagnostics.m4Stage(M4DiagnosticStage.OBSERVATION_ARCHIVE)
         observationStore.archive(
             station = series.station,
@@ -292,6 +312,41 @@ internal class M4VerificationEvidenceCoordinator(
             precipitationObservations = series.precipitationObservations,
         )
     }
+}
+
+internal class M4VerificationMaintenance(
+    private val coordinator: M4VerificationEvidenceCoordinator,
+) {
+    private val mutex = Mutex()
+
+    suspend fun localSamples(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        evaluatedAt: Instant,
+    ): List<VerificationSample> {
+        if (!mutex.tryLock()) return emptyList()
+        return try {
+            coordinator.prepareStoredSamples(coordinate, elevationMeters, evaluatedAt)
+        } finally {
+            mutex.unlock()
+        }
+    }
+
+    suspend fun catchUp(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+        evaluatedAt: Instant,
+    ) {
+        if (!mutex.tryLock()) return
+        try {
+            coordinator.prepareSamples(coordinate, elevationMeters, timeZoneId, evaluatedAt)
+        } finally {
+            mutex.unlock()
+        }
+    }
+
+    suspend fun <T> exclusive(block: suspend () -> T): T = mutex.withLock { block() }
 }
 
 internal class RefreshScopedVerificationWeightSampleSource : VerificationWeightSampleSource {
@@ -318,12 +373,21 @@ internal class M4ForecastRefreshSource(
         elevationMeters: Int?,
         timeZoneId: String,
         generatedAt: Instant,
+    ): ForecastRefreshSourceResult =
+        forecastMeasured(coordinate, elevationMeters, timeZoneId, generatedAt) { _, _ -> }
+
+    override suspend fun forecastMeasured(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+        generatedAt: Instant,
+        onTiming: (ForegroundRefreshStage, Long) -> Unit,
     ): ForecastRefreshSourceResult {
         sampleSource.replace(emptyList())
         try {
             return coroutineScope {
                 val evidence = async {
-                    timed(ForecastDiagnosticTiming.M4_PREPARATION) {
+                    timed(ForecastDiagnosticTiming.M4_PREPARATION, ForegroundRefreshStage.LOCAL_EVIDENCE, onTiming) {
                         try {
                             coordinator.prepareSamples(
                                 coordinate = coordinate,
@@ -342,24 +406,30 @@ internal class M4ForecastRefreshSource(
                         }
                     }
                 }
-                val combine = timed(ForecastDiagnosticTiming.FORECAST_ACQUISITION) {
+                val combine = timed(ForecastDiagnosticTiming.FORECAST_ACQUISITION, ForegroundRefreshStage.FORECAST_ACQUISITION, onTiming) {
                     delegate.prepareForecast(coordinate, elevationMeters, timeZoneId, generatedAt)
                 }
                 sampleSource.replace(evidence.await())
-                timed(ForecastDiagnosticTiming.FUSION) { combine() }
+                timed(ForecastDiagnosticTiming.FUSION, ForegroundRefreshStage.FUSION, onTiming) { combine() }
             }
         } finally {
             sampleSource.replace(emptyList())
         }
     }
 
-    private suspend fun <T> timed(stage: ForecastDiagnosticTiming, block: suspend () -> T): T {
-        if (!diagnostics.collecting) return block()
+    private suspend fun <T> timed(
+        stage: ForecastDiagnosticTiming,
+        foregroundStage: ForegroundRefreshStage,
+        onTiming: (ForegroundRefreshStage, Long) -> Unit,
+        block: suspend () -> T,
+    ): T {
         val started = System.nanoTime()
         return try {
             block()
         } finally {
-            diagnostics.refreshTiming(stage, (System.nanoTime() - started) / 1_000_000L)
+            val elapsed = (System.nanoTime() - started) / 1_000_000L
+            diagnostics.refreshTiming(stage, elapsed)
+            onTiming(foregroundStage, elapsed)
         }
     }
 }

@@ -1,17 +1,22 @@
 package com.sl.meteoone
 
 import java.time.Instant
+import com.sl.meteoone.forecast.repository.ForegroundRefreshStage
 
 internal data class ForegroundRefreshTiming(
     val repositoryMillis: Long,
     val snapshotObservedMillis: Long,
     val snapshotComposedMillis: Long,
+    val stages: Map<ForegroundRefreshStage, Long> = emptyMap(),
 ) {
     fun sanitizedText(): String = buildString {
         appendLine("Previous manual forecast refresh (not diagnostic refresh)")
         appendLine("Timing FOREGROUND_REPOSITORY: $repositoryMillis ms")
         appendLine("Timing FOREGROUND_SNAPSHOT_OBSERVED: $snapshotObservedMillis ms")
         appendLine("Timing FOREGROUND_SNAPSHOT_COMPOSED: $snapshotComposedMillis ms")
+        ForegroundRefreshStage.entries.forEach { stage ->
+            stages[stage]?.let { appendLine("Timing FOREGROUND_${stage.name}: ${it.coerceIn(0L, 3_600_000L)} ms") }
+        }
     }
 }
 
@@ -24,6 +29,7 @@ internal class ForegroundRefreshTracker(
         val started: Long,
         var repositoryMillis: Long? = null,
         var committedGeneration: Instant? = null,
+        var stages: Map<ForegroundRefreshStage, Long> = emptyMap(),
         val observations: MutableMap<Instant, Observation> = linkedMapOf(),
     )
 
@@ -39,7 +45,10 @@ internal class ForegroundRefreshTracker(
         pending = null
     }
 
-    fun repositoryFinished(generation: Instant?): ForegroundRefreshTiming? {
+    fun repositoryFinished(
+        generation: Instant?,
+        stages: Map<ForegroundRefreshStage, Long> = emptyMap(),
+    ): ForegroundRefreshTiming? {
         val state = pending ?: return null
         if (generation == null || generation == state.baseline) {
             cancel()
@@ -47,6 +56,7 @@ internal class ForegroundRefreshTracker(
         }
         state.repositoryMillis = elapsed(state)
         state.committedGeneration = generation
+        state.stages = stages.toMap()
         state.observations.keys.retainAll(setOf(generation))
         return complete(state)
     }
@@ -77,6 +87,6 @@ internal class ForegroundRefreshTracker(
         val observed = state.observations[state.committedGeneration] ?: return null
         val composed = observed.composedMillis ?: return null
         cancel()
-        return ForegroundRefreshTiming(repository, observed.observedMillis, composed)
+        return ForegroundRefreshTiming(repository, observed.observedMillis, composed, state.stages)
     }
 }
