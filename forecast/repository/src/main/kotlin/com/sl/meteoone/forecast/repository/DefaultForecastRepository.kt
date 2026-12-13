@@ -59,12 +59,17 @@ internal fun createAndroidForecastRepository(context: Context): ForecastReposito
         diagnosticRecorder = diagnostics,
         foregroundSource = M4ForecastRefreshSource(
             coordinator = M4VerificationEvidenceSource { coordinate, elevation, _, at ->
-                maintenance.localSamples(coordinate, elevation, at)
+                coordinator.prepareStoredSamples(coordinate, elevation, at)
             },
             sampleSource = sampleSource,
             delegate = delegate,
         ),
         maintenance = maintenance,
+        busyForegroundSource = M4ForecastRefreshSource(
+            coordinator = M4VerificationEvidenceSource { _, _, _, _ -> emptyList() },
+            sampleSource = sampleSource,
+            delegate = delegate,
+        ),
     )
 }
 
@@ -199,6 +204,7 @@ internal class DefaultForecastRepository(
     private val diagnosticRecorder: RefreshDiagnosticRecorder? = null,
     private val foregroundSource: ForecastRefreshSource? = null,
     private val maintenance: M4VerificationMaintenance? = null,
+    private val busyForegroundSource: ForecastRefreshSource? = null,
 ) : ForecastRepository {
     private val freshnessRevision = MutableStateFlow(0L)
 
@@ -248,7 +254,17 @@ internal class DefaultForecastRepository(
         refreshMutex.withLock {
             val lockWait = elapsedMillis(started)
             withContext(ioDispatcher) {
-                refreshOnce(coordinate, elevationMeters, timeZoneId, foreground = true, lockWait = lockWait)
+                if (maintenance != null && foregroundSource != null) {
+                    // Establish the evidence boundary before choosing the issue timestamp.
+                    maintenance.tryExclusive {
+                        refreshOnce(coordinate, elevationMeters, timeZoneId, foregroundSource, lockWait)
+                    } ?: refreshOnce(
+                        coordinate, elevationMeters, timeZoneId,
+                        requireNotNull(busyForegroundSource), lockWait, evidenceBusy = true,
+                    )
+                } else {
+                    refreshOnce(coordinate, elevationMeters, timeZoneId, foregroundSource, lockWait)
+                }
             }
         }
     } catch (cancelled: CancellationException) {
@@ -324,12 +340,13 @@ internal class DefaultForecastRepository(
         coordinate: ForecastCoordinate,
         elevationMeters: Int?,
         timeZoneId: String,
-        foreground: Boolean = false,
+        measuredSource: ForecastRefreshSource? = null,
         lockWait: Long = 0,
+        evidenceBusy: Boolean = false,
     ): ForecastRefreshReceipt {
         val timings = ConcurrentHashMap<ForegroundRefreshStage, Long>()
-        val source = foregroundSource.takeIf { foreground } ?: refreshSource
-        val measuring = foreground && foregroundSource != null
+        val source = measuredSource ?: refreshSource
+        val measuring = measuredSource != null
         if (measuring) timings[ForegroundRefreshStage.LOCK_WAIT] = lockWait
         val generatedAt = clock.instant()
         val result = if (measuring) {
@@ -362,6 +379,7 @@ internal class DefaultForecastRepository(
                     },
                     generatedAt = result.forecast.generatedAt,
                     foregroundTimingsMillis = timings.toMap(),
+                    foregroundEvidenceBusy = evidenceBusy,
                 )
             }
 

@@ -128,12 +128,26 @@ internal class M4VerificationEvidenceCoordinator(
             }
     }
 
-    override suspend fun prepareSamples(
+    suspend fun catchUp(
         coordinate: ForecastCoordinate,
         elevationMeters: Int?,
         timeZoneId: String,
         evaluatedAt: Instant,
-    ): List<VerificationSample> {
+    ) {
+        acquireEvidence(coordinate, elevationMeters, timeZoneId, evaluatedAt)
+    }
+
+    private data class AcquiredEvidence(
+        val history: List<StoredVerificationForecastRun>,
+        val observations: StoredVerificationObservationSeries?,
+    )
+
+    private suspend fun acquireEvidence(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+        evaluatedAt: Instant,
+    ): AcquiredEvidence {
         currentCoroutineContext().ensureActive()
         val fromInclusive = evaluatedAt.minus(M4_SAMPLE_WINDOW)
         diagnostics.m4Stage(M4DiagnosticStage.HISTORY_READ)
@@ -215,7 +229,16 @@ internal class M4VerificationEvidenceCoordinator(
             ) ?: observations
         }
 
-        val selectedObservations = observations
+        return AcquiredEvidence(history, observations)
+    }
+
+    override suspend fun prepareSamples(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+        evaluatedAt: Instant,
+    ): List<VerificationSample> {
+        val (history, selectedObservations) = acquireEvidence(coordinate, elevationMeters, timeZoneId, evaluatedAt)
         if (selectedObservations == null) {
             diagnostics.m4Evidence(observationCount = 0, samples = emptyMap())
             return emptyList()
@@ -327,15 +350,10 @@ internal class M4VerificationMaintenance(
 ) {
     private val mutex = Mutex()
 
-    suspend fun localSamples(
-        coordinate: ForecastCoordinate,
-        elevationMeters: Int?,
-        evaluatedAt: Instant,
-    ): List<VerificationSample> {
-        // Do not wait for or read partially advanced historical maintenance state.
-        if (!mutex.tryLock()) return emptyList()
+    suspend fun <T : Any> tryExclusive(block: suspend () -> T): T? {
+        if (!mutex.tryLock()) return null
         return try {
-            coordinator.prepareStoredSamples(coordinate, elevationMeters, evaluatedAt)
+            block()
         } finally {
             mutex.unlock()
         }
@@ -347,11 +365,8 @@ internal class M4VerificationMaintenance(
         timeZoneId: String,
         evaluatedAt: Instant,
     ) {
-        if (!mutex.tryLock()) return
-        try {
-            coordinator.prepareSamples(coordinate, elevationMeters, timeZoneId, evaluatedAt)
-        } finally {
-            mutex.unlock()
+        tryExclusive {
+            coordinator.catchUp(coordinate, elevationMeters, timeZoneId, evaluatedAt)
         }
     }
 

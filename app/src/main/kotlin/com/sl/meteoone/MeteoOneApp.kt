@@ -136,6 +136,7 @@ internal fun MeteoOneApp(
                             receipt.outcome == ForecastRefreshResult.UpdatedWithDegradation
                     },
                     receipt.foregroundTimingsMillis,
+                    receipt.foregroundEvidenceBusy,
                 ))
                 operation = ForecastOperation.RefreshFinished(receipt.outcome)
                 if (receipt.generatedAt != null) {

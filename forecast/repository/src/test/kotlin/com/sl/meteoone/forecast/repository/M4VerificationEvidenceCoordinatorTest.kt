@@ -80,7 +80,9 @@ class M4VerificationEvidenceCoordinatorTest {
             sampleProducer = producer,
         )
 
-        M4VerificationMaintenance(coordinator).localSamples(coordinate, 12, evaluatedAt)
+        M4VerificationMaintenance(coordinator).tryExclusive {
+            coordinator.prepareStoredSamples(coordinate, 12, evaluatedAt)
+        }
 
         assertEquals(listOf(run), producer.producedForecasts)
         assertEquals(0, history.archiveCalls)
@@ -88,7 +90,7 @@ class M4VerificationEvidenceCoordinatorTest {
     }
 
     @Test
-    fun slowCatchUpDoesNotBlockLocalEvidenceOrQueueAnotherCatchUpAndCancellationReleasesGate() = runBlocking {
+    fun slowCatchUpDoesNotBlockForegroundGateOrQueueAnotherCatchUpAndCancellationReleasesGate() = runBlocking {
         val entered = CompletableDeferred<Unit>()
         var reads = 0
         val backing = FakeHistoryStore()
@@ -114,7 +116,9 @@ class M4VerificationEvidenceCoordinatorTest {
         try {
             withTimeout(5_000) {
                 entered.await()
-                assertEquals(emptyList(), maintenance.localSamples(coordinate, null, evaluatedAt))
+                assertEquals(null, maintenance.tryExclusive {
+                    error("Busy historical gate must not read local evidence")
+                })
                 maintenance.catchUp(coordinate, null, "UTC", evaluatedAt)
                 assertEquals(1, reads)
             }

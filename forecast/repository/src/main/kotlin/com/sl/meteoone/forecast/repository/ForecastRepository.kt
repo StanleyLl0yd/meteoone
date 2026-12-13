@@ -99,6 +99,7 @@ data class ForecastRefreshReceipt(
     val outcome: ForecastRefreshResult,
     val generatedAt: Instant? = null,
     val foregroundTimingsMillis: Map<ForegroundRefreshStage, Long> = emptyMap(),
+    val foregroundEvidenceBusy: Boolean = false,
 )
 
 enum class ForegroundRefreshStage { LOCK_WAIT, LOCAL_EVIDENCE, FORECAST_ACQUISITION, FUSION, CACHE_WRITE }

@@ -93,7 +93,7 @@ class ForegroundRefreshTrackerTest {
         val stages = mutableMapOf(ForegroundRefreshStage.FORECAST_ACQUISITION to 2100L)
         tracker.start(old)
         millis += 2200
-        assertNull(tracker.repositoryFinished(fresh, stages))
+        assertNull(tracker.repositoryFinished(fresh, stages, evidenceBusy = true))
         stages[ForegroundRefreshStage.FORECAST_ACQUISITION] = 9999L
         millis += 10
         assertNull(tracker.snapshotObserved(fresh))
@@ -101,6 +101,8 @@ class ForegroundRefreshTrackerTest {
         val timing = requireNotNull(tracker.snapshotComposed(fresh))
         assertEquals(mapOf(ForegroundRefreshStage.FORECAST_ACQUISITION to 2100L), timing.stages)
         assertFalse(timing.sanitizedText().contains("9999"))
+        assertEquals(true, timing.evidenceBusy)
+        assertEquals(true, timing.sanitizedText().contains("Foreground local evidence: SKIPPED_MAINTENANCE_BUSY"))
         assertEquals(true, timing.sanitizedText().contains("Timing FOREGROUND_FORECAST_ACQUISITION: 2100 ms"))
     }
 
