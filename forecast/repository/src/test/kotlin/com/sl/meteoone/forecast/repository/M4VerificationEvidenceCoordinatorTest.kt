@@ -116,7 +116,7 @@ class M4VerificationEvidenceCoordinatorTest {
         try {
             withTimeout(5_000) {
                 entered.await()
-                assertEquals(null, maintenance.tryExclusive {
+                assertEquals(null, maintenance.tryExclusive<Unit> {
                     error("Busy historical gate must not read local evidence")
                 })
                 maintenance.catchUp(coordinate, null, "UTC", evaluatedAt)
@@ -130,6 +130,41 @@ class M4VerificationEvidenceCoordinatorTest {
                 assertEquals(0, backing.archiveCalls)
             }
         }
+    }
+
+    @Test
+    fun catchUpArchivesHistoryWithoutComputingUnusedSamplesAndNextRefreshUsesIt() = runBlocking {
+        val history = FakeHistoryStore()
+        val observations = FakeObservationStore(listOf(
+            StoredVerificationObservationSeries(
+                station, listOf(surface(station, evaluatedAt.minusSeconds(60))), emptyList(),
+            ),
+        ))
+        val producer = RecordingSampleProducer()
+        val coordinator = M4VerificationEvidenceCoordinator(
+            historyStore = history,
+            observationStore = observations,
+            exactRunSource = M4ExactRunSource { _, _, _, runs, capturedAt, _ ->
+                ExactRunAcquisitionResult(
+                    forecasts = runs.flatMap { run ->
+                        M4_MODEL_TEST_FAMILIES.map { family -> sourceForecast(family, run, capturedAt) }
+                    },
+                    failedSources = emptyList(),
+                )
+            },
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> error("Stored station sufficient") },
+            observationSource = M4ObservationSource { _, _, _ -> error("Stored observations fresh") },
+            sampleProducer = producer,
+        )
+        val maintenance = M4VerificationMaintenance(coordinator)
+        maintenance.catchUp(coordinate, 12, "UTC", evaluatedAt)
+        assertEquals(1, history.archiveCalls)
+        assertEquals(emptyList(), producer.producedForecasts)
+        assertEquals(6, history.readSince(coordinate, evaluatedAt.minus(Duration.ofDays(30))).size)
+        maintenance.tryExclusive {
+            coordinator.prepareStoredSamples(coordinate, 12, evaluatedAt.plusSeconds(60))
+        }
+        assertEquals(6, producer.producedForecasts.size)
     }
 
     @Test
@@ -817,7 +852,7 @@ class M4VerificationEvidenceCoordinatorTest {
     )
 }
 
-private class FakeHistoryStore(
+internal class FakeHistoryStore(
     initial: List<StoredVerificationForecastRun> = emptyList(),
 ) : ForecastVerificationHistoryStore {
     private val runs = initial.toMutableList()
@@ -878,7 +913,7 @@ private class FakeHistoryStore(
         }
 }
 
-private class FakeObservationStore(
+internal class FakeObservationStore(
     initial: List<StoredVerificationObservationSeries> = emptyList(),
 ) : VerificationObservationStore {
     private val series = initial.associateBy { it.station.sourceId to it.station.stationId }

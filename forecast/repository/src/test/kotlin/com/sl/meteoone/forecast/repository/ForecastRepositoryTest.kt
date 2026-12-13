@@ -1,6 +1,8 @@
 package com.sl.meteoone.forecast.repository
 
 import com.sl.meteoone.core.database.ForecastSnapshotStore
+import com.sl.meteoone.core.database.ForecastVerificationHistoryStore
+import com.sl.meteoone.core.database.StoredVerificationForecastRun
 import com.sl.meteoone.core.database.StoredForecastSnapshot
 import com.sl.meteoone.core.database.StoredForecastSourceIdentity
 import com.sl.meteoone.core.model.ForecastCoordinate
@@ -39,6 +41,8 @@ import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 
 class ForecastRepositoryTest {
     private val coordinate = ForecastCoordinate(latitude = 59.9, longitude = 30.3)
@@ -150,6 +154,72 @@ class ForecastRepositoryTest {
         assertEquals(ForecastRefreshResult.Updated, repository.diagnose(coordinate, null, "UTC")?.refreshOutcome)
         assertEquals(1, diagnosticCalls)
         assertEquals(1, ordinaryCalls)
+    }
+
+    @Test
+    fun currentSnapshotCommitsWhileHistoricalCatchUpIsSuspendedAndDoesNotWaitForItsLock() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val backingHistory = FakeHistoryStore()
+        val history = object : ForecastVerificationHistoryStore by backingHistory {
+            override suspend fun readSince(
+                coordinate: ForecastCoordinate,
+                modelRunFromInclusive: Instant,
+            ): List<StoredVerificationForecastRun> {
+                entered.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val maintenance = M4VerificationMaintenance(M4VerificationEvidenceCoordinator(
+            historyStore = history,
+            observationStore = FakeObservationStore(),
+            exactRunSource = M4ExactRunSource { _, _, _, _, _, _ -> error("Cancelled catch-up acquired runs") },
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> error("Unexpected catalog") },
+            observationSource = M4ObservationSource { _, _, _ -> error("Unexpected observations") },
+        ))
+        val store = FakeStore()
+        val fresh = forecast(temperatureC = 12.0)
+        var localCalls = 0
+        var busyCalls = 0
+        val repository = DefaultForecastRepository(
+            store = store,
+            refreshSource = ForecastRefreshSource { _, _, _, _ -> error("Ordinary refresh used full path") },
+            clock = clock,
+            ioDispatcher = Dispatchers.Unconfined,
+            foregroundSource = ForecastRefreshSource { _, _, _, _ ->
+                localCalls++
+                available(forecast = fresh)
+            },
+            busyForegroundSource = ForecastRefreshSource { _, _, _, _ ->
+                busyCalls++
+                available(forecast = fresh)
+            },
+            maintenance = maintenance,
+        )
+
+        val worker = async { repository.catchUpVerification(coordinate, null, "UTC") }
+        try {
+            withTimeout(5_000) {
+                entered.await()
+                val receipt = repository.refreshWithReceipt(coordinate, null, "UTC")
+                assertEquals(ForecastRefreshResult.Updated, receipt.outcome)
+                assertTrue(receipt.foregroundEvidenceBusy)
+                assertEquals(fresh, repository.observe(coordinate).first()?.forecast)
+                assertEquals(1, store.replaceCount)
+                assertEquals(1, busyCalls)
+                assertEquals(0, localCalls)
+            }
+        } finally {
+            worker.cancelAndJoin()
+        }
+        withTimeout(5_000) {
+            val next = repository.refreshWithReceipt(coordinate, null, "UTC")
+            assertEquals(ForecastRefreshResult.Updated, next.outcome)
+            assertFalse(next.foregroundEvidenceBusy)
+            assertEquals(1, localCalls)
+            assertEquals(1, busyCalls)
+            assertEquals(2, store.replaceCount)
+            assertEquals(0, backingHistory.archiveCalls)
+        }
     }
 
     @Test
