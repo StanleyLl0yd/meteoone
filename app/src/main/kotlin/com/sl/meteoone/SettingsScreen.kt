@@ -33,6 +33,7 @@ internal fun SettingsContent(
     diagnosticAvailable: Boolean,
     diagnosticRunning: Boolean,
     diagnosticReport: ForecastDiagnosticReport?,
+    foregroundTiming: ForegroundRefreshTiming?,
     onRunDiagnostics: () -> Unit,
     onClearDiagnostics: () -> Unit,
 ) {
@@ -102,7 +103,7 @@ internal fun SettingsContent(
                     val sanitized = diagnosticReport.sanitizedText(
                         version = appVersion.name ?: "unknown",
                         abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown",
-                    )
+                    ) + (foregroundTiming?.sanitizedText() ?: "")
                     Text(
                         text = sanitized,
                         style = MaterialTheme.typography.bodySmall,
