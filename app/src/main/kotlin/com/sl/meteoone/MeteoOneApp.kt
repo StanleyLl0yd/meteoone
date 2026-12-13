@@ -135,8 +135,15 @@ internal fun MeteoOneApp(
                         receipt.outcome == ForecastRefreshResult.Updated ||
                             receipt.outcome == ForecastRefreshResult.UpdatedWithDegradation
                     },
+                    receipt.foregroundTimingsMillis,
+                    receipt.foregroundEvidenceBusy,
                 ))
                 operation = ForecastOperation.RefreshFinished(receipt.outcome)
+                if (receipt.generatedAt != null) {
+                    scope.launch {
+                        repository.catchUpVerification(target.coordinate, target.elevationMeters, target.timeZoneId)
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 foregroundTracker.cancel()
                 throw cancelled

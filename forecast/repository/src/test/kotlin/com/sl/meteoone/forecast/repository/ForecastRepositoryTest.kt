@@ -1,6 +1,8 @@
 package com.sl.meteoone.forecast.repository
 
 import com.sl.meteoone.core.database.ForecastSnapshotStore
+import com.sl.meteoone.core.database.ForecastVerificationHistoryStore
+import com.sl.meteoone.core.database.StoredVerificationForecastRun
 import com.sl.meteoone.core.database.StoredForecastSnapshot
 import com.sl.meteoone.core.database.StoredForecastSourceIdentity
 import com.sl.meteoone.core.model.ForecastCoordinate
@@ -38,6 +40,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 
 class ForecastRepositoryTest {
     private val coordinate = ForecastCoordinate(latitude = 59.9, longitude = 30.3)
@@ -92,6 +97,129 @@ class ForecastRepositoryTest {
         assertEquals(fresh, state.forecast)
         assertEquals(listOf(sourceForecast), state.sourceForecasts)
         assertEquals(listOf(failed), state.failedSources)
+    }
+
+    @Test
+    fun ordinaryRefreshPublishesWithoutFullHistoricalPathAndReportsSameOperationStages() = runBlocking {
+        val fresh = forecast(temperatureC = 12.0)
+        val store = FakeStore()
+        val recorder = RefreshDiagnosticRecorder()
+        var diagnosticCalls = 0
+        var ordinaryCalls = 0
+        val fullSource = ForecastRefreshSource { _, _, _, _ ->
+            diagnosticCalls++
+            available(forecast = fresh)
+        }
+        val foregroundSource = object : ForecastRefreshSource {
+            override suspend fun forecast(
+                coordinate: ForecastCoordinate,
+                elevationMeters: Int?,
+                timeZoneId: String,
+                generatedAt: Instant,
+            ): ForecastRefreshSourceResult = error("Expected measured foreground path")
+
+            override suspend fun forecastMeasured(
+                coordinate: ForecastCoordinate,
+                elevationMeters: Int?,
+                timeZoneId: String,
+                generatedAt: Instant,
+                onTiming: (ForegroundRefreshStage, Long) -> Unit,
+            ): ForecastRefreshSourceResult {
+                ordinaryCalls++
+                onTiming(ForegroundRefreshStage.LOCAL_EVIDENCE, 11)
+                onTiming(ForegroundRefreshStage.FORECAST_ACQUISITION, 22)
+                onTiming(ForegroundRefreshStage.FUSION, 3)
+                return available(forecast = fresh)
+            }
+        }
+        val repository = DefaultForecastRepository(
+            store = store,
+            refreshSource = fullSource,
+            clock = clock,
+            ioDispatcher = Dispatchers.Unconfined,
+            diagnosticRecorder = recorder,
+            foregroundSource = foregroundSource,
+        )
+
+        val receipt = withTimeout(5_000) { repository.refreshWithReceipt(coordinate, null, "UTC") }
+        assertEquals(ForecastRefreshResult.Updated, receipt.outcome)
+        assertEquals(fresh.generatedAt, receipt.generatedAt)
+        assertEquals(fresh, repository.observe(coordinate).first()?.forecast)
+        assertEquals(1, ordinaryCalls)
+        assertEquals(0, diagnosticCalls)
+        assertEquals(11L, receipt.foregroundTimingsMillis[ForegroundRefreshStage.LOCAL_EVIDENCE])
+        assertEquals(22L, receipt.foregroundTimingsMillis[ForegroundRefreshStage.FORECAST_ACQUISITION])
+        assertEquals(3L, receipt.foregroundTimingsMillis[ForegroundRefreshStage.FUSION])
+        assertEquals(ForegroundRefreshStage.entries.toSet(), receipt.foregroundTimingsMillis.keys)
+        assertEquals(ForecastRefreshResult.Updated, repository.diagnose(coordinate, null, "UTC")?.refreshOutcome)
+        assertEquals(1, diagnosticCalls)
+        assertEquals(1, ordinaryCalls)
+    }
+
+    @Test
+    fun currentSnapshotCommitsWhileHistoricalCatchUpIsSuspendedAndDoesNotWaitForItsLock() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val backingHistory = FakeHistoryStore()
+        val history = object : ForecastVerificationHistoryStore by backingHistory {
+            override suspend fun readSince(
+                coordinate: ForecastCoordinate,
+                modelRunFromInclusive: Instant,
+            ): List<StoredVerificationForecastRun> {
+                entered.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val maintenance = M4VerificationMaintenance(M4VerificationEvidenceCoordinator(
+            historyStore = history,
+            observationStore = FakeObservationStore(),
+            exactRunSource = M4ExactRunSource { _, _, _, _, _, _ -> error("Cancelled catch-up acquired runs") },
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> error("Unexpected catalog") },
+            observationSource = M4ObservationSource { _, _, _ -> error("Unexpected observations") },
+        ))
+        val store = FakeStore()
+        val fresh = forecast(temperatureC = 12.0)
+        var localCalls = 0
+        var busyCalls = 0
+        val repository = DefaultForecastRepository(
+            store = store,
+            refreshSource = ForecastRefreshSource { _, _, _, _ -> error("Ordinary refresh used full path") },
+            clock = clock,
+            ioDispatcher = Dispatchers.Unconfined,
+            foregroundSource = ForecastRefreshSource { _, _, _, _ ->
+                localCalls++
+                available(forecast = fresh)
+            },
+            busyForegroundSource = ForecastRefreshSource { _, _, _, _ ->
+                busyCalls++
+                available(forecast = fresh)
+            },
+            maintenance = maintenance,
+        )
+
+        val worker = async { repository.catchUpVerification(coordinate, null, "UTC") }
+        try {
+            withTimeout(5_000) {
+                entered.await()
+                val receipt = repository.refreshWithReceipt(coordinate, null, "UTC")
+                assertEquals(ForecastRefreshResult.Updated, receipt.outcome)
+                assertTrue(receipt.foregroundEvidenceBusy)
+                assertEquals(fresh, repository.observe(coordinate).first()?.forecast)
+                assertEquals(1, store.replaceCount)
+                assertEquals(1, busyCalls)
+                assertEquals(0, localCalls)
+            }
+        } finally {
+            worker.cancelAndJoin()
+        }
+        withTimeout(5_000) {
+            val next = repository.refreshWithReceipt(coordinate, null, "UTC")
+            assertEquals(ForecastRefreshResult.Updated, next.outcome)
+            assertFalse(next.foregroundEvidenceBusy)
+            assertEquals(1, localCalls)
+            assertEquals(1, busyCalls)
+            assertEquals(2, store.replaceCount)
+            assertEquals(0, backingHistory.archiveCalls)
+        }
     }
 
     @Test

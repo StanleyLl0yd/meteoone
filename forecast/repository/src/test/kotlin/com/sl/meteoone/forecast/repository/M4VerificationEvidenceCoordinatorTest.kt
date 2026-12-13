@@ -44,6 +44,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.awaitCancellation
 
 class M4VerificationEvidenceCoordinatorTest {
     private val coordinate = ForecastCoordinate(59.9, 30.3)
@@ -55,6 +58,114 @@ class M4VerificationEvidenceCoordinatorTest {
         longitude = 30.3,
         elevationMeters = 4.0,
     )
+
+    @Test
+    fun foregroundEvidenceUsesOnlyCommittedLocalPastRunsAndNeverAcquires() = runBlocking {
+        val run = storedRun(ModelFamily.NOAA_GFS, evaluatedAt.minus(Duration.ofDays(1)))
+        val futureCapture = storedRun(ModelFamily.DWD_ICON, evaluatedAt.minus(Duration.ofDays(1)))
+            .copy(firstCapturedAt = evaluatedAt.plusSeconds(1))
+        val history = FakeHistoryStore(listOf(run, futureCapture))
+        val observations = FakeObservationStore(listOf(
+            StoredVerificationObservationSeries(
+                station, listOf(surface(station, evaluatedAt.minusSeconds(60))), emptyList(),
+            ),
+        ))
+        val producer = RecordingSampleProducer()
+        val coordinator = M4VerificationEvidenceCoordinator(
+            historyStore = history,
+            observationStore = observations,
+            exactRunSource = M4ExactRunSource { _, _, _, _, _, _ -> error("Foreground must not acquire runs") },
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> error("Foreground must not fetch catalog") },
+            observationSource = M4ObservationSource { _, _, _ -> error("Foreground must not fetch observations") },
+            sampleProducer = producer,
+        )
+
+        M4VerificationMaintenance(coordinator).tryExclusive {
+            coordinator.prepareStoredSamples(coordinate, 12, evaluatedAt)
+        }
+
+        assertEquals(listOf(run), producer.producedForecasts)
+        assertEquals(0, history.archiveCalls)
+        assertEquals(0, observations.archiveCalls)
+    }
+
+    @Test
+    fun slowCatchUpDoesNotBlockForegroundGateOrQueueAnotherCatchUpAndCancellationReleasesGate() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        var reads = 0
+        val backing = FakeHistoryStore()
+        val history = object : ForecastVerificationHistoryStore by backing {
+            override suspend fun readSince(
+                coordinate: ForecastCoordinate,
+                modelRunFromInclusive: Instant,
+            ): List<StoredVerificationForecastRun> {
+                reads++
+                entered.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val coordinator = M4VerificationEvidenceCoordinator(
+            historyStore = history,
+            observationStore = FakeObservationStore(),
+            exactRunSource = M4ExactRunSource { _, _, _, _, _, _ -> error("Cancelled work must not acquire") },
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> error("Unexpected catalog") },
+            observationSource = M4ObservationSource { _, _, _ -> error("Unexpected observations") },
+        )
+        val maintenance = M4VerificationMaintenance(coordinator)
+        val worker = async { maintenance.catchUp(coordinate, null, "UTC", evaluatedAt) }
+        try {
+            withTimeout(5_000) {
+                entered.await()
+                assertEquals(null, maintenance.tryExclusive<Unit> {
+                    error("Busy historical gate must not read local evidence")
+                })
+                maintenance.catchUp(coordinate, null, "UTC", evaluatedAt)
+                assertEquals(1, reads)
+            }
+        } finally {
+            worker.cancelAndJoin()
+        }
+        withTimeout(5_000) {
+            maintenance.exclusive {
+                assertEquals(0, backing.archiveCalls)
+            }
+        }
+    }
+
+    @Test
+    fun catchUpArchivesHistoryWithoutComputingUnusedSamplesAndNextRefreshUsesIt() = runBlocking {
+        val history = FakeHistoryStore()
+        val observations = FakeObservationStore(listOf(
+            StoredVerificationObservationSeries(
+                station, listOf(surface(station, evaluatedAt.minusSeconds(60))), emptyList(),
+            ),
+        ))
+        val producer = RecordingSampleProducer()
+        val coordinator = M4VerificationEvidenceCoordinator(
+            historyStore = history,
+            observationStore = observations,
+            exactRunSource = M4ExactRunSource { _, _, _, runs, capturedAt, _ ->
+                ExactRunAcquisitionResult(
+                    forecasts = runs.flatMap { run ->
+                        M4_MODEL_TEST_FAMILIES.map { family -> sourceForecast(family, run, capturedAt) }
+                    },
+                    failedSources = emptyList(),
+                )
+            },
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> error("Stored station sufficient") },
+            observationSource = M4ObservationSource { _, _, _ -> error("Stored observations fresh") },
+            sampleProducer = producer,
+        )
+        val maintenance = M4VerificationMaintenance(coordinator)
+        maintenance.catchUp(coordinate, 12, "UTC", evaluatedAt)
+        assertEquals(1, history.archiveCalls)
+        assertEquals(emptyList(), producer.producedForecasts)
+        assertEquals(6, history.readSince(coordinate, evaluatedAt.minus(Duration.ofDays(30))).size)
+        maintenance.tryExclusive {
+            coordinator.prepareStoredSamples(coordinate, 12, evaluatedAt.plusSeconds(60))
+        }
+        assertEquals(6, producer.producedForecasts.size)
+    }
 
     @Test
     fun bootstrapAcquiresAtMostTwoMissingRunsAndReusesStoredStation() = runBlocking {
@@ -741,7 +852,7 @@ class M4VerificationEvidenceCoordinatorTest {
     )
 }
 
-private class FakeHistoryStore(
+internal class FakeHistoryStore(
     initial: List<StoredVerificationForecastRun> = emptyList(),
 ) : ForecastVerificationHistoryStore {
     private val runs = initial.toMutableList()
@@ -802,7 +913,7 @@ private class FakeHistoryStore(
         }
 }
 
-private class FakeObservationStore(
+internal class FakeObservationStore(
     initial: List<StoredVerificationObservationSeries> = emptyList(),
 ) : VerificationObservationStore {
     private val series = initial.associateBy { it.station.sourceId to it.station.stationId }

@@ -38,7 +38,7 @@ As with any Internet request, an external service can receive ordinary transport
 
 The current application source has no MeteoOne account system, advertising SDK, analytics SDK, or behavioral-tracking SDK. It contains no mechanism for selling user data.
 
-For an explicit manual forecast refresh, the app may keep the latest complete aggregate elapsed-time measurement in process memory until cleared, replaced or the app process ends. The measurement distinguishes repository completion, observation of the committed cache snapshot and forecast-content composition. Only elapsed durations are included when the user explicitly copies the diagnostic report. No coordinates or snapshot identity are exported, and no timing telemetry is persisted or automatically uploaded.
+For an explicit manual forecast refresh, the app may keep the latest complete aggregate elapsed-time measurement in process memory until cleared, replaced or the app process ends. The measurement distinguishes repository completion, observation of the committed cache snapshot, forecast-content composition, and aggregate internal lock/local evidence/current acquisition/fusion/cache write durations. Only elapsed durations and the fixed local-evidence-busy status (if applicable) are included in these timing fields when the user explicitly copies the diagnostic report. No coordinates or snapshot identity are exported, and no timing telemetry is persisted or automatically uploaded.
 
 ## Permissions
 
@@ -103,7 +103,7 @@ MeteoOne получает прогнозы по HTTPS от погодных се
 
 В текущем исходном коде приложения нет системы аккаунтов MeteoOne, рекламного SDK, SDK аналитики или SDK поведенческого трекинга. В нём нет механизма продажи пользовательских данных.
 
-При явном ручном обновлении прогноза приложение может хранить последний полный набор агрегированных замеров времени в памяти процесса до очистки, замены или завершения процесса. Замеры различают завершение работы репозитория, получение сохранённого снимка прогноза и композицию интерфейса. При явном копировании диагностического отчёта включаются только длительности. Координаты и идентификаторы снимков не экспортируются, данные замеров не сохраняются на диске и не отправляются автоматически.
+При явном ручном обновлении прогноза приложение может хранить последний полный набор агрегированных замеров времени в памяти процесса до очистки, замены или завершения процесса. Замеры различают завершение работы репозитория, получение сохранённого снимка прогноза, композицию интерфейса и агрегированные длительности ожидания блокировки, чтения локальных данных проверки, получения актуального прогноза, объединения и записи кэша. При явном копировании диагностического отчёта в эти поля включаются только длительности и фиксированный признак занятости локальной проверки, если применимо. Координаты и идентификаторы снимков не экспортируются, данные замеров не сохраняются на диске и не отправляются автоматически.
 
 ## Разрешения
 
