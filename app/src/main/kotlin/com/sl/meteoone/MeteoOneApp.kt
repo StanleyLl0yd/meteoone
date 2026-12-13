@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -84,6 +85,12 @@ internal fun MeteoOneApp(
     var destination by remember { mutableStateOf(ProductDestination.FORECAST) }
     var diagnosticRunning by remember { mutableStateOf(false) }
     var diagnosticReport by remember { mutableStateOf<ForecastDiagnosticReport?>(null) }
+    val foregroundTracker = remember { ForegroundRefreshTracker() }
+    var foregroundTiming by remember { mutableStateOf<ForegroundRefreshTiming?>(null) }
+
+    fun recordForegroundTiming(timing: ForegroundRefreshTiming?) {
+        if (timing != null) foregroundTiming = timing
+    }
 
     DisposableEffect(locationClient) {
         onDispose {
@@ -108,22 +115,39 @@ internal fun MeteoOneApp(
         }
     }
 
-    fun refresh(target: ForecastTarget) {
+    fun refresh(target: ForecastTarget, load: CacheLoadState? = null) {
         if (operation.isBusy || diagnosticRunning) return
+        foregroundTracker.cancel()
+        foregroundTiming = null
+        if (load is CacheLoadState.Loaded) {
+            foregroundTracker.start(load.cache?.forecast?.generatedAt)
+        }
         operation = ForecastOperation.Refreshing
         scope.launch {
-            operation = ForecastOperation.RefreshFinished(
-                repository.refresh(
+            try {
+                val receipt = repository.refreshWithReceipt(
                     coordinate = target.coordinate,
                     elevationMeters = target.elevationMeters,
                     timeZoneId = target.timeZoneId,
-                ),
-            )
+                )
+                recordForegroundTiming(foregroundTracker.repositoryFinished(
+                    receipt.generatedAt.takeIf {
+                        receipt.outcome == ForecastRefreshResult.Updated ||
+                            receipt.outcome == ForecastRefreshResult.UpdatedWithDegradation
+                    },
+                ))
+                operation = ForecastOperation.RefreshFinished(receipt.outcome)
+            } catch (cancelled: CancellationException) {
+                foregroundTracker.cancel()
+                throw cancelled
+            }
         }
     }
 
     fun requestCurrentApproximateLocation() {
         if (operation.isBusy || diagnosticRunning) return
+        foregroundTracker.cancel()
+        foregroundTiming = null
         operation = ForecastOperation.Locating
         locationRequest?.cancel()
         locationRequest = locationClient.requestCurrentLocation { result ->
@@ -156,6 +180,7 @@ internal fun MeteoOneApp(
 
     fun runDiagnostics(target: ForecastTarget) {
         if (operation.isBusy || diagnosticRunning) return
+        foregroundTracker.cancel()
         diagnosticReport = null
         diagnosticRunning = true
         scope.launch {
@@ -202,7 +227,10 @@ internal fun MeteoOneApp(
         bottomBar = {
             ProductNavigationBar(
                 selected = destination,
-                onSelected = { selected -> destination = selected },
+                onSelected = { selected ->
+                    if (selected != ProductDestination.FORECAST) foregroundTracker.cancel()
+                    destination = selected
+                },
             )
         },
     ) { contentPadding ->
@@ -257,7 +285,13 @@ internal fun MeteoOneApp(
                                 target = target,
                                 repository = repository,
                                 operation = operation,
-                                onRefresh = { refresh(target) },
+                                onRefresh = { load -> refresh(target, load) },
+                                onSnapshotObserved = { generatedAt ->
+                                    recordForegroundTiming(foregroundTracker.snapshotObserved(generatedAt))
+                                },
+                                onSnapshotComposed = { generatedAt ->
+                                    recordForegroundTiming(foregroundTracker.snapshotComposed(generatedAt))
+                                },
                                 onUseLocation = ::chooseCurrentApproximateLocation,
                             )
                         }
@@ -284,10 +318,15 @@ internal fun MeteoOneApp(
                             diagnosticAvailable = diagnosticTarget != null,
                             diagnosticRunning = diagnosticRunning,
                             diagnosticReport = diagnosticReport,
+                            foregroundTiming = foregroundTiming,
                             onRunDiagnostics = {
                                 diagnosticTarget?.let(::runDiagnostics)
                             },
-                            onClearDiagnostics = { diagnosticReport = null },
+                            onClearDiagnostics = {
+                                diagnosticReport = null
+                                foregroundTiming = null
+                                foregroundTracker.cancel()
+                            },
                         )
                     }
                 }
@@ -329,7 +368,9 @@ private fun TargetForecastContent(
     target: ForecastTarget,
     repository: ForecastRepository,
     operation: ForecastOperation,
-    onRefresh: () -> Unit,
+    onRefresh: (CacheLoadState) -> Unit,
+    onSnapshotObserved: (Instant) -> Unit,
+    onSnapshotComposed: (Instant) -> Unit,
     onUseLocation: () -> Unit,
 ) {
     val cacheLoad by produceState<CacheLoadState>(
@@ -340,6 +381,7 @@ private fun TargetForecastContent(
         try {
             repository.observe(target.coordinate).collect { state ->
                 value = CacheLoadState.Loaded(state)
+                state?.forecast?.generatedAt?.let(onSnapshotObserved)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -371,7 +413,7 @@ private fun TargetForecastContent(
         ) {
             Button(
                 modifier = Modifier.fillMaxWidth(),
-                onClick = onRefresh,
+                onClick = { onRefresh(cacheLoad) },
                 enabled = !operation.isBusy,
             ) {
                 Text(stringResource(R.string.action_refresh))
@@ -414,6 +456,7 @@ private fun TargetForecastContent(
                         cache = cache,
                         timeZoneId = target.timeZoneId,
                     )
+                    SideEffect { onSnapshotComposed(cache.forecast.generatedAt) }
                 }
             }
         }

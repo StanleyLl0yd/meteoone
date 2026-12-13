@@ -78,8 +78,8 @@ class ForecastRepositoryTest {
         }
 
         assertEquals(
-            ForecastRefreshResult.UpdatedWithDegradation,
-            repository.refresh(coordinate, elevationMeters = 12, timeZoneId = "Europe/Moscow"),
+            ForecastRefreshReceipt(ForecastRefreshResult.UpdatedWithDegradation, fresh.generatedAt),
+            repository.refreshWithReceipt(coordinate, elevationMeters = 12, timeZoneId = "Europe/Moscow"),
         )
         assertEquals(generatedAt, observedGeneratedAt)
         assertEquals(fresh, store.lastReplacement)
@@ -159,8 +159,8 @@ class ForecastRepositoryTest {
         }
 
         assertEquals(
-            ForecastRefreshResult.Failed,
-            repository.refresh(coordinate, elevationMeters = null, timeZoneId = "UTC"),
+            ForecastRefreshReceipt(ForecastRefreshResult.Failed),
+            repository.refreshWithReceipt(coordinate, elevationMeters = null, timeZoneId = "UTC"),
         )
         val state = requireNotNull(repository.observe(coordinate).first())
         assertEquals(cached, state.forecast)

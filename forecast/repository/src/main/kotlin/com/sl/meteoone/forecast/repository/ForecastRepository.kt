@@ -6,6 +6,7 @@ import com.sl.meteoone.core.model.ForecastProvider
 import com.sl.meteoone.core.model.FusedForecast
 import com.sl.meteoone.core.model.ModelFamily
 import com.sl.meteoone.core.model.SourceForecast
+import java.time.Instant
 import kotlinx.coroutines.flow.Flow
 
 interface ForecastRepository {
@@ -16,6 +17,13 @@ interface ForecastRepository {
         elevationMeters: Int?,
         timeZoneId: String,
     ): ForecastRefreshResult
+
+    /** Snapshot identity returned only after successful cache replacement. */
+    suspend fun refreshWithReceipt(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+    ): ForecastRefreshReceipt = ForecastRefreshReceipt(refresh(coordinate, elevationMeters, timeZoneId))
 
     /**
      * Explicit opt-in diagnostic refresh. Returns only transient aggregate evidence, or null when
@@ -79,6 +87,11 @@ enum class ForecastFreshness {
     STALE,
     EXPIRED,
 }
+
+data class ForecastRefreshReceipt(
+    val outcome: ForecastRefreshResult,
+    val generatedAt: Instant? = null,
+)
 
 sealed interface ForecastRefreshResult {
     data object Updated : ForecastRefreshResult

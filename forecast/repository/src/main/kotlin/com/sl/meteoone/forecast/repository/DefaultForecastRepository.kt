@@ -216,7 +216,13 @@ internal class DefaultForecastRepository(
         coordinate: ForecastCoordinate,
         elevationMeters: Int?,
         timeZoneId: String,
-    ): ForecastRefreshResult = try {
+    ): ForecastRefreshResult = refreshWithReceipt(coordinate, elevationMeters, timeZoneId).outcome
+
+    override suspend fun refreshWithReceipt(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+    ): ForecastRefreshReceipt = try {
         refreshMutex.withLock {
             withContext(ioDispatcher) {
                 refreshOnce(coordinate, elevationMeters, timeZoneId)
@@ -225,9 +231,9 @@ internal class DefaultForecastRepository(
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
-        ForecastRefreshResult.Failed
+        ForecastRefreshReceipt(ForecastRefreshResult.Failed)
     } catch (_: LinkageError) {
-        ForecastRefreshResult.Failed
+        ForecastRefreshReceipt(ForecastRefreshResult.Failed)
     } finally {
         freshnessRevision.update { revision -> revision + 1L }
     }
@@ -244,7 +250,7 @@ internal class DefaultForecastRepository(
             try {
                 val outcome = try {
                     withContext(ioDispatcher) {
-                        refreshOnce(coordinate, elevationMeters, timeZoneId)
+                        refreshOnce(coordinate, elevationMeters, timeZoneId).outcome
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -266,7 +272,7 @@ internal class DefaultForecastRepository(
         coordinate: ForecastCoordinate,
         elevationMeters: Int?,
         timeZoneId: String,
-    ): ForecastRefreshResult =
+    ): ForecastRefreshReceipt =
         when (
             val result = refreshSource.forecast(
                 coordinate = coordinate,
@@ -287,13 +293,16 @@ internal class DefaultForecastRepository(
                         )
                     },
                 )
-                if (result.degraded) {
-                    ForecastRefreshResult.UpdatedWithDegradation
-                } else {
-                    ForecastRefreshResult.Updated
-                }
+                ForecastRefreshReceipt(
+                    outcome = if (result.degraded) {
+                        ForecastRefreshResult.UpdatedWithDegradation
+                    } else {
+                        ForecastRefreshResult.Updated
+                    },
+                    generatedAt = result.forecast.generatedAt,
+                )
             }
 
-            ForecastRefreshSourceResult.Unavailable -> ForecastRefreshResult.Unavailable
+            ForecastRefreshSourceResult.Unavailable -> ForecastRefreshReceipt(ForecastRefreshResult.Unavailable)
         }
 }

@@ -160,7 +160,9 @@ class GhcnhObservationSource internal constructor(
                 is YearResult.Unavailable -> {
                     val issue = result.issue
                     onIssue(issue.copy(endpoint = endpoint))
-                    if (issue.stage == GhcnhDiagnosticStage.YEAR_DOWNLOAD && issue.httpStatus == 404) {
+                    if (endpoint == endpoints.first() &&
+                        issue.stage == GhcnhDiagnosticStage.YEAR_DOWNLOAD && issue.httpStatus == 404
+                    ) {
                         rememberMissing(stationId, year)
                     }
                     if (issue.stage != GhcnhDiagnosticStage.YEAR_DOWNLOAD || !issue.canFailOver()) break
