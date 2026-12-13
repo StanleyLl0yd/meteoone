@@ -363,6 +363,58 @@ class GhcnhObservationSourceTest {
     }
 
     @Test
+    fun mirror404AfterPrimaryIoDoesNotSuppressRecoveringPrimary() {
+        val station = "RSM00026063"
+        val start = Instant.parse("2026-09-20T00:00:00Z")
+        val end = Instant.parse("2026-09-21T00:00:00Z")
+        val candidates = listOf(candidate(station, 1.0))
+        val issues = mutableListOf<GhcnhDiagnosticIssue>()
+        var recovering = false
+        val transport = RecordingTransport { request ->
+            when {
+                request.uri.host == GhcnhEndpoint.NCEI.host -> success("missing", 404)
+                recovering -> success(fixture(station, "2026-09-20T12:00:00Z", "11.2", "5"))
+                else -> BoundedHttpsResult.Failure(com.sl.meteoone.core.network.BoundedHttpsFailureReason.IO)
+            }
+        }
+        val source = GhcnhObservationSource(
+            transport, issues::add, endpoints = GHCNH_PRODUCTION_ENDPOINTS,
+            now = { Instant.parse("2026-09-20T13:00:00Z") },
+        )
+        assertEquals(GhcnhObservationsResult.Unavailable, source.observations(candidates, start, end))
+        recovering = true
+        assertEquals(station, assertIs<GhcnhObservationsResult.Available>(
+            source.observations(candidates, start, end),
+        ).series.station.stationId)
+        assertEquals(listOf(GhcnhEndpoint.NODD.host, GHCNH_HOST, GhcnhEndpoint.NODD.host),
+            transport.requests.map { it.uri.host })
+        assertEquals(2, issues.size)
+        assertEquals(GhcnhDiagnosticReason.IO, issues[0].reason)
+        assertEquals(404, issues[1].httpStatus)
+        assertTrue(issues.none { it.reason == GhcnhDiagnosticReason.RECENTLY_MISSING })
+    }
+
+    @Test
+    fun primary404StillSuppressesRepeatedRequestsWithinTtl() {
+        val station = "RSM00026063"
+        val issues = mutableListOf<GhcnhDiagnosticIssue>()
+        val transport = RecordingTransport { success("missing", 404) }
+        val source = GhcnhObservationSource(
+            transport, issues::add, endpoints = GHCNH_PRODUCTION_ENDPOINTS,
+            now = { Instant.parse("2026-09-20T13:00:00Z") },
+        )
+        repeat(2) {
+            assertEquals(GhcnhObservationsResult.Unavailable, source.observations(
+                listOf(candidate(station, 1.0)),
+                Instant.parse("2026-09-20T00:00:00Z"),
+                Instant.parse("2026-09-21T00:00:00Z"),
+            ))
+        }
+        assertEquals(listOf(GhcnhEndpoint.NODD.host), transport.requests.map { it.uri.host })
+        assertEquals(GhcnhDiagnosticReason.RECENTLY_MISSING, issues.last().reason)
+    }
+
+    @Test
     fun noddRangeIoFailureRestartsWholeYearOnNceiWithoutCrossHostValidator() {
         val station = "RSM00026063"
         val body = fixture(station, "2026-09-20T12:00:00Z", "11.2", "5")
