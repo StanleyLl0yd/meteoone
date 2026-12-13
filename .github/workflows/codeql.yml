@@ -20,7 +20,7 @@ jobs:
     # Kotlin 2.4.20 is supported by stable CodeQL 2.27.1. Pin that bundle explicitly
     # until the pinned Action's default bundle advances beyond 2.27.0.
     name: Analyze Java/Kotlin
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
