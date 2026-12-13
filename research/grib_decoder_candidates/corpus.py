@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-import bz2
 import hashlib
 import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+
+from research.grib_capabilities.grib2 import inspect_grib2
+from research.grib_capabilities.probe import DWD_FIELDS, ECMWF_FIELDS, NOAA_FIELDS
 
 MANIFEST_PREFIX = "research-output/grib-capability/"
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -31,8 +33,8 @@ REPRESENTATIVE_SAMPLES = {
     "noaa_precipitation": "samples/noaa/total_precipitation.grib2",
     "ecmwf_temperature": "samples/ecmwf/temperature_2m.grib2",
     "ecmwf_precipitation": "samples/ecmwf/total_precipitation.grib2",
-    "dwd_temperature": "samples/dwd/temperature_2m.grib2.bz2",
-    "dwd_precipitation": "samples/dwd/total_precipitation.grib2.bz2",
+    "dwd_temperature": "samples/dwd/temperature_2m.grib2",
+    "dwd_precipitation": "samples/dwd/total_precipitation.grib2",
 }
 
 
@@ -84,6 +86,58 @@ def _parse_manifest(root: Path) -> dict[str, str]:
     return entries
 
 
+def _verify_raw_samples(root: Path, evidence: dict, entries: dict[str, str]) -> None:
+    provider_fields = {
+        "NOAA_NOMADS": ("noaa", NOAA_FIELDS),
+        "ECMWF_OPEN_DATA": ("ecmwf", ECMWF_FIELDS),
+        "DWD_OPEN_DATA": ("dwd", DWD_FIELDS),
+    }
+    expected = {
+        (provider, field): f"samples/{directory}/{field}.grib2"
+        for provider, (directory, fields) in provider_fields.items()
+        for field in fields
+    }
+    if set(entries) != set(expected.values()) | {"evidence.json", "samples/ecmwf/index.jsonl"}:
+        raise ValueError("Raw corpus file set does not match the expected provider fields")
+
+    seen: set[tuple[str, str]] = set()
+    measured = {
+        provider: {key: set() for key in envelope}
+        for provider, envelope in EXPECTED_PROVIDERS.items()
+    }
+    for sample in evidence["samples"]:
+        identity = (sample.get("provider"), sample.get("field"))
+        if identity not in expected or identity in seen:
+            raise ValueError("Unexpected or duplicate corpus sample identity")
+        seen.add(identity)
+        relative = expected[identity]
+        path = root / relative
+        if (
+            sample.get("raw_sha256") != entries[relative]
+            or sample.get("raw_size") != path.stat().st_size
+            or sample.get("compressed_size") is not None
+            or sample.get("compressed_sha256") is not None
+        ):
+            raise ValueError(f"Raw corpus sample metadata mismatch: {relative}")
+        messages = inspect_grib2(path.read_bytes())
+        if sample.get("messages") != [message.to_dict() for message in messages]:
+            raise ValueError(f"Raw corpus GRIB envelope metadata mismatch: {relative}")
+        envelope = measured[identity[0]]
+        for message in messages:
+            envelope["grid_definition_templates"].add(message.grid_definition_template)
+            envelope["product_definition_templates"].add(message.product_definition_template)
+            envelope["data_representation_templates"].add(message.data_representation_template)
+
+    if seen != set(expected):
+        raise ValueError("Raw corpus sample identity coverage is incomplete")
+    actual = {
+        provider: {key: sorted(values) for key, values in envelope.items()}
+        for provider, envelope in measured.items()
+    }
+    if actual != EXPECTED_PROVIDERS:
+        raise ValueError("Actual raw corpus template envelope drifted")
+
+
 def verify_corpus(root: Path) -> CorpusVerification:
     root = root.resolve(strict=True)
     pins = _load_pins()["corpus"]
@@ -126,6 +180,10 @@ def verify_corpus(root: Path) -> CorpusVerification:
     if index_sha256 != pins["ecmwf_index_sha256"]:
         raise ValueError("Retained ECMWF index checksum drifted")
 
+    if pins.get("dwd_transport") != "raw_grib2":
+        raise ValueError("Pinned corpus transport is not the admitted raw GRIB2 format")
+    _verify_raw_samples(root, evidence, entries)
+
     for relative in REPRESENTATIVE_SAMPLES.values():
         if relative not in entries:
             raise ValueError(f"Representative sample missing from manifest: {relative}")
@@ -138,18 +196,13 @@ def verify_corpus(root: Path) -> CorpusVerification:
 
 
 def prepare_representative_samples(root: Path, output: Path) -> dict[str, Path]:
-    from research.grib_capabilities.grib2 import inspect_grib2
-
     verify_corpus(root)
     output.mkdir(parents=True, exist_ok=True)
     prepared: dict[str, Path] = {}
     for name, relative in REPRESENTATIVE_SAMPLES.items():
         source = root / relative
         target = output / f"{name}.grib2"
-        if source.suffix == ".bz2":
-            target.write_bytes(bz2.decompress(source.read_bytes()))
-        else:
-            target.write_bytes(source.read_bytes())
+        target.write_bytes(source.read_bytes())
         messages = inspect_grib2(target.read_bytes())
         if not messages:
             raise ValueError(f"Prepared sample contains no GRIB2 messages: {name}")

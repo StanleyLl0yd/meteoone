@@ -4,7 +4,7 @@ This directory contains the retained research evidence for issue #82. Candidate 
 
 ## Immutable corpus
 
-Candidate behavior is evaluated only against the successful issue #26 capability artifact pinned in `pins.json`:
+The original M1 candidate-selection evidence remains the successful issue #26 capability artifact, preserved in `pins.json` under `historical_corpora` (the artifact has expired):
 
 - workflow run `34577654571`;
 - source SHA `cc19d5d8fafa64c32a652fc0360ff56ddcfe967d`;
@@ -13,6 +13,15 @@ Candidate behavior is evaluated only against the successful issue #26 capability
 - model run `2026-09-10T18:00:00Z`, forecast hour `6`;
 - 28 measured samples;
 - retained ECMWF index SHA-256 `2514ac28a8d00a725262dca79dc5db3ab6185a9ed1a273a6b147d0c1dd01e368`.
+
+The active regression corpus is the separately captured DWD API v1 renewal (not a replacement for the historical selection evidence):
+
+- workflow run `49152548880`, source SHA `6ba6deb4cc27b07bd22d7fda6985dec34fbb6b66`;
+- artifact `16691838095`, digest `sha256:0a405123502e798eddfe22640c0f510b3256fc5b213bee3d68ab439342847783`;
+- model run `2026-12-13T06:00:00Z`, forecast hour `6`;
+- 28 raw GRIB2 samples, 30 manifest entries, no provider errors; all sample bytes and index independently rehashed;
+- ECMWF index SHA-256 `7f63c98b49a49587752d1ce4509e35972e08d50e1358b2f8cf465c123b6b9763`;
+- DWD v1 returns raw GRIB2; the measured GDT/PDT/DRT envelope is unchanged. The archive has a verified durable owner backup; GitHub retention ends 2027-03-13. If the artifact expires, restore exact bytes with documented provenance or admit a separately versioned corpus; never bypass regression.
 
 `verify_corpus.py` verifies the artifact manifest, exact file set, every file checksum, schema/run/hour/sample count, measured provider template envelope and retained ECMWF index before preparing any candidate input.
 
@@ -24,7 +33,7 @@ Measured decoder envelope:
 | ECMWF Open Data | `0` | `0, 8` | `42` | exact HTTP 206 ranges retained by #26 |
 | DWD Open Data | `101` | `0, 8` | `42` | outer bzip2; decompression remains outside the GRIB decoder |
 
-The prepared six-sample smoke set covers temperature and precipitation for NOAA, ECMWF and DWD. DWD `.bz2` files are decompressed only by the research preparation boundary, then re-inspected with MeteoOne's bounded GRIB2 inspector before a decoder sees them. The evaluator also locates a measured concatenated NOAA sample and requires every message to value-decode.
+The prepared six-sample smoke set covers temperature and precipitation for NOAA, ECMWF and DWD. The historical DWD `.bz2` inputs used bounded decompression; the active raw corpus preserves the original response bytes and re-inspects all 28 samples with MeteoOne's bounded GRIB2 inspector before preparing representatives. The evaluator also locates a measured concatenated NOAA sample and requires every message to value-decode.
 
 ## Final candidate state
 
