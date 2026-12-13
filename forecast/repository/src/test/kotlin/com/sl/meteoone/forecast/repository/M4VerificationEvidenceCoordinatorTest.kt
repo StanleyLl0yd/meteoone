@@ -44,6 +44,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.awaitCancellation
 
 class M4VerificationEvidenceCoordinatorTest {
     private val coordinate = ForecastCoordinate(59.9, 30.3)
@@ -55,6 +58,75 @@ class M4VerificationEvidenceCoordinatorTest {
         longitude = 30.3,
         elevationMeters = 4.0,
     )
+
+    @Test
+    fun foregroundEvidenceUsesOnlyCommittedLocalPastRunsAndNeverAcquires() = runBlocking {
+        val run = storedRun(ModelFamily.NOAA_GFS, evaluatedAt.minus(Duration.ofDays(1)))
+        val futureCapture = storedRun(ModelFamily.DWD_ICON, evaluatedAt.minus(Duration.ofDays(1)))
+            .copy(firstCapturedAt = evaluatedAt.plusSeconds(1))
+        val history = FakeHistoryStore(listOf(run, futureCapture))
+        val observations = FakeObservationStore(listOf(
+            StoredVerificationObservationSeries(
+                station, listOf(surface(station, evaluatedAt.minusSeconds(60))), emptyList(),
+            ),
+        ))
+        val producer = RecordingSampleProducer()
+        val coordinator = M4VerificationEvidenceCoordinator(
+            historyStore = history,
+            observationStore = observations,
+            exactRunSource = M4ExactRunSource { _, _, _, _, _, _ -> error("Foreground must not acquire runs") },
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> error("Foreground must not fetch catalog") },
+            observationSource = M4ObservationSource { _, _, _ -> error("Foreground must not fetch observations") },
+            sampleProducer = producer,
+        )
+
+        M4VerificationMaintenance(coordinator).localSamples(coordinate, 12, evaluatedAt)
+
+        assertEquals(listOf(run), producer.producedForecasts)
+        assertEquals(0, history.archiveCalls)
+        assertEquals(0, observations.archiveCalls)
+    }
+
+    @Test
+    fun slowCatchUpDoesNotBlockLocalEvidenceOrQueueAnotherCatchUpAndCancellationReleasesGate() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        var reads = 0
+        val backing = FakeHistoryStore()
+        val history = object : ForecastVerificationHistoryStore by backing {
+            override suspend fun readSince(
+                coordinate: ForecastCoordinate,
+                modelRunFromInclusive: Instant,
+            ): List<StoredVerificationForecastRun> {
+                reads++
+                entered.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        val coordinator = M4VerificationEvidenceCoordinator(
+            historyStore = history,
+            observationStore = FakeObservationStore(),
+            exactRunSource = M4ExactRunSource { _, _, _, _, _, _ -> error("Cancelled work must not acquire") },
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> error("Unexpected catalog") },
+            observationSource = M4ObservationSource { _, _, _ -> error("Unexpected observations") },
+        )
+        val maintenance = M4VerificationMaintenance(coordinator)
+        val worker = async { maintenance.catchUp(coordinate, null, "UTC", evaluatedAt) }
+        try {
+            withTimeout(5_000) {
+                entered.await()
+                assertEquals(emptyList(), maintenance.localSamples(coordinate, null, evaluatedAt))
+                maintenance.catchUp(coordinate, null, "UTC", evaluatedAt)
+                assertEquals(1, reads)
+            }
+        } finally {
+            worker.cancelAndJoin()
+        }
+        withTimeout(5_000) {
+            maintenance.exclusive {
+                assertEquals(0, backing.archiveCalls)
+            }
+        }
+    }
 
     @Test
     fun bootstrapAcquiresAtMostTwoMissingRunsAndReusesStoredStation() = runBlocking {

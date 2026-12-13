@@ -334,7 +334,7 @@ internal class DefaultForecastRepository(
         val generatedAt = clock.instant()
         val result = if (measuring) {
             source.forecastMeasured(coordinate, elevationMeters, timeZoneId, generatedAt) { stage, ms ->
-                timings[stage] = ms
+                timings[stage] = ms.coerceIn(0L, 3_600_000L)
             }
         } else {
             source.forecast(coordinate, elevationMeters, timeZoneId, generatedAt)

@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 
 class ForecastRepositoryTest {
     private val coordinate = ForecastCoordinate(latitude = 59.9, longitude = 30.3)
@@ -92,6 +93,63 @@ class ForecastRepositoryTest {
         assertEquals(fresh, state.forecast)
         assertEquals(listOf(sourceForecast), state.sourceForecasts)
         assertEquals(listOf(failed), state.failedSources)
+    }
+
+    @Test
+    fun ordinaryRefreshPublishesWithoutFullHistoricalPathAndReportsSameOperationStages() = runBlocking {
+        val fresh = forecast(temperatureC = 12.0)
+        val store = FakeStore()
+        val recorder = RefreshDiagnosticRecorder()
+        var diagnosticCalls = 0
+        var ordinaryCalls = 0
+        val fullSource = ForecastRefreshSource { _, _, _, _ ->
+            diagnosticCalls++
+            available(forecast = fresh)
+        }
+        val foregroundSource = object : ForecastRefreshSource {
+            override suspend fun forecast(
+                coordinate: ForecastCoordinate,
+                elevationMeters: Int?,
+                timeZoneId: String,
+                generatedAt: Instant,
+            ): ForecastRefreshSourceResult = error("Expected measured foreground path")
+
+            override suspend fun forecastMeasured(
+                coordinate: ForecastCoordinate,
+                elevationMeters: Int?,
+                timeZoneId: String,
+                generatedAt: Instant,
+                onTiming: (ForegroundRefreshStage, Long) -> Unit,
+            ): ForecastRefreshSourceResult {
+                ordinaryCalls++
+                onTiming(ForegroundRefreshStage.LOCAL_EVIDENCE, 11)
+                onTiming(ForegroundRefreshStage.FORECAST_ACQUISITION, 22)
+                onTiming(ForegroundRefreshStage.FUSION, 3)
+                return available(forecast = fresh)
+            }
+        }
+        val repository = DefaultForecastRepository(
+            store = store,
+            refreshSource = fullSource,
+            clock = clock,
+            ioDispatcher = Dispatchers.Unconfined,
+            diagnosticRecorder = recorder,
+            foregroundSource = foregroundSource,
+        )
+
+        val receipt = withTimeout(5_000) { repository.refreshWithReceipt(coordinate, null, "UTC") }
+        assertEquals(ForecastRefreshResult.Updated, receipt.outcome)
+        assertEquals(fresh.generatedAt, receipt.generatedAt)
+        assertEquals(fresh, repository.observe(coordinate).first()?.forecast)
+        assertEquals(1, ordinaryCalls)
+        assertEquals(0, diagnosticCalls)
+        assertEquals(11L, receipt.foregroundTimingsMillis[ForegroundRefreshStage.LOCAL_EVIDENCE])
+        assertEquals(22L, receipt.foregroundTimingsMillis[ForegroundRefreshStage.FORECAST_ACQUISITION])
+        assertEquals(3L, receipt.foregroundTimingsMillis[ForegroundRefreshStage.FUSION])
+        assertEquals(ForegroundRefreshStage.entries.toSet(), receipt.foregroundTimingsMillis.keys)
+        assertEquals(ForecastRefreshResult.Updated, repository.diagnose(coordinate, null, "UTC")?.refreshOutcome)
+        assertEquals(1, diagnosticCalls)
+        assertEquals(1, ordinaryCalls)
     }
 
     @Test

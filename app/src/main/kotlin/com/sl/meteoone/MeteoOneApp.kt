@@ -139,7 +139,9 @@ internal fun MeteoOneApp(
                 ))
                 operation = ForecastOperation.RefreshFinished(receipt.outcome)
                 if (receipt.generatedAt != null) {
-                    repository.catchUpVerification(target.coordinate, target.elevationMeters, target.timeZoneId)
+                    scope.launch {
+                        repository.catchUpVerification(target.coordinate, target.elevationMeters, target.timeZoneId)
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 foregroundTracker.cancel()

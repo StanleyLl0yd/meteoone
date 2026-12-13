@@ -1,6 +1,7 @@
 package com.sl.meteoone
 
 import java.time.Instant
+import com.sl.meteoone.forecast.repository.ForegroundRefreshStage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -85,6 +86,22 @@ class ForegroundRefreshTrackerTest {
         assertNull(tracker.repositoryFinished(old))
         assertNull(tracker.snapshotObserved(fresh))
         assertNull(tracker.snapshotComposed(fresh))
+    }
+
+    @Test
+    fun sameOperationStageTimingsAreRetainedOnlyForMatchedCommittedGeneration() {
+        val stages = mutableMapOf(ForegroundRefreshStage.FORECAST_ACQUISITION to 2100L)
+        tracker.start(old)
+        millis += 2200
+        assertNull(tracker.repositoryFinished(fresh, stages))
+        stages[ForegroundRefreshStage.FORECAST_ACQUISITION] = 9999L
+        millis += 10
+        assertNull(tracker.snapshotObserved(fresh))
+        millis += 5
+        val timing = requireNotNull(tracker.snapshotComposed(fresh))
+        assertEquals(mapOf(ForegroundRefreshStage.FORECAST_ACQUISITION to 2100L), timing.stages)
+        assertFalse(timing.sanitizedText().contains("9999"))
+        assertEquals(true, timing.sanitizedText().contains("Timing FOREGROUND_FORECAST_ACQUISITION: 2100 ms"))
     }
 
     @Test

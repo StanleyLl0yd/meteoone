@@ -122,7 +122,10 @@ internal class M4VerificationEvidenceCoordinator(
             ?: return emptyList()
         return historyStore.readSince(coordinate, from)
             .filter { !it.firstCapturedAt.isAfter(evaluatedAt) }
-            .flatMap { sampleProducer.produce(it, observations) }
+            .flatMap {
+                currentCoroutineContext().ensureActive()
+                sampleProducer.produce(it, observations)
+            }
     }
 
     override suspend fun prepareSamples(
@@ -131,6 +134,7 @@ internal class M4VerificationEvidenceCoordinator(
         timeZoneId: String,
         evaluatedAt: Instant,
     ): List<VerificationSample> {
+        currentCoroutineContext().ensureActive()
         val fromInclusive = evaluatedAt.minus(M4_SAMPLE_WINDOW)
         diagnostics.m4Stage(M4DiagnosticStage.HISTORY_READ)
         var history = historyStore.readSince(coordinate, fromInclusive)
@@ -165,6 +169,7 @@ internal class M4VerificationEvidenceCoordinator(
                     ExactRunSourceIdentity(stored.provider, stored.modelFamily, stored.modelRun)
                 } else null
             }.toSet()
+            currentCoroutineContext().ensureActive()
             val acquired = exactRunSource.acquire(
                 coordinate = coordinate,
                 elevationMeters = elevationMeters,
@@ -221,8 +226,10 @@ internal class M4VerificationEvidenceCoordinator(
         if (diagnostics.collecting) {
             diagnostics.m4Evidence(observationCount, emptyMap())
         }
+        currentCoroutineContext().ensureActive()
         diagnostics.m4Stage(M4DiagnosticStage.SAMPLE_MATCHING)
         val samples = history.flatMap { run ->
+            currentCoroutineContext().ensureActive()
             sampleProducer.produce(
                 forecast = run,
                 observations = selectedObservations,
@@ -279,6 +286,7 @@ internal class M4VerificationEvidenceCoordinator(
         endExclusive: Instant,
     ): StoredVerificationObservationSeries? {
         if (!startInclusive.isBefore(endExclusive)) return null
+        currentCoroutineContext().ensureActive()
         diagnostics.m4Stage(M4DiagnosticStage.STATION_ACQUISITION)
         val candidates = when (
             val result = stationCandidateSource.candidates(coordinate, elevationMeters, startInclusive, endExclusive)
@@ -324,6 +332,7 @@ internal class M4VerificationMaintenance(
         elevationMeters: Int?,
         evaluatedAt: Instant,
     ): List<VerificationSample> {
+        // Do not wait for or read partially advanced historical maintenance state.
         if (!mutex.tryLock()) return emptyList()
         return try {
             coordinator.prepareStoredSamples(coordinate, elevationMeters, evaluatedAt)
