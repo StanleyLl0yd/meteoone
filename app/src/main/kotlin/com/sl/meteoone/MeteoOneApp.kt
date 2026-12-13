@@ -125,15 +125,18 @@ internal fun MeteoOneApp(
         operation = ForecastOperation.Refreshing
         scope.launch {
             try {
-                val result = repository.refresh(
+                val receipt = repository.refreshWithReceipt(
                     coordinate = target.coordinate,
                     elevationMeters = target.elevationMeters,
                     timeZoneId = target.timeZoneId,
                 )
                 recordForegroundTiming(foregroundTracker.repositoryFinished(
-                    result == ForecastRefreshResult.Updated || result == ForecastRefreshResult.UpdatedWithDegradation,
+                    receipt.generatedAt.takeIf {
+                        receipt.outcome == ForecastRefreshResult.Updated ||
+                            receipt.outcome == ForecastRefreshResult.UpdatedWithDegradation
+                    },
                 ))
-                operation = ForecastOperation.RefreshFinished(result)
+                operation = ForecastOperation.RefreshFinished(receipt.outcome)
             } catch (cancelled: CancellationException) {
                 foregroundTracker.cancel()
                 throw cancelled

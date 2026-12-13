@@ -16,7 +16,7 @@ class ForegroundRefreshTrackerTest {
     fun measuresRepositoryObservationAndCompositionSeparately() {
         tracker.start(old)
         millis += 2800
-        assertNull(tracker.repositoryFinished(true))
+        assertNull(tracker.repositoryFinished(fresh))
         assertNull(tracker.snapshotObserved(old))
         assertNull(tracker.snapshotComposed(old))
         millis += 2200
@@ -34,7 +34,7 @@ class ForegroundRefreshTrackerTest {
         millis += 100
         assertNull(tracker.snapshotComposed(fresh))
         millis += 200
-        assertEquals(ForegroundRefreshTiming(1300, 1000, 1100), tracker.repositoryFinished(true))
+        assertEquals(ForegroundRefreshTiming(1300, 1000, 1100), tracker.repositoryFinished(fresh))
     }
 
     @Test
@@ -45,7 +45,7 @@ class ForegroundRefreshTrackerTest {
         assertNull(tracker.snapshotObserved(fresh))
         assertNull(tracker.snapshotComposed(old))
         millis += 100
-        assertNull(tracker.repositoryFinished(true))
+        assertNull(tracker.repositoryFinished(fresh))
         millis += 100
         assertEquals(ForegroundRefreshTiming(300, 200, 400), tracker.snapshotComposed(fresh))
     }
@@ -54,11 +54,35 @@ class ForegroundRefreshTrackerTest {
     fun failedOrAbandonedRefreshCannotProduceAReport() {
         tracker.start(old)
         tracker.snapshotObserved(fresh)
-        assertNull(tracker.repositoryFinished(false))
+        assertNull(tracker.repositoryFinished(null))
         assertNull(tracker.snapshotComposed(fresh))
         tracker.start(old)
-        tracker.repositoryFinished(true)
+        tracker.repositoryFinished(fresh)
         tracker.cancel()
+        assertNull(tracker.snapshotObserved(fresh))
+        assertNull(tracker.snapshotComposed(fresh))
+    }
+
+    @Test
+    fun precedingRefreshEmissionCannotBeAttributedToCurrentReceipt() {
+        val unrelated = old.plusSeconds(30)
+        tracker.start(old)
+        millis += 100
+        assertNull(tracker.snapshotObserved(unrelated))
+        assertNull(tracker.snapshotComposed(unrelated))
+        millis += 200
+        assertNull(tracker.repositoryFinished(fresh))
+        assertNull(tracker.snapshotComposed(unrelated))
+        millis += 50
+        assertNull(tracker.snapshotObserved(fresh))
+        millis += 100
+        assertEquals(ForegroundRefreshTiming(300, 350, 450), tracker.snapshotComposed(fresh))
+    }
+
+    @Test
+    fun repeatedGenerationIsNotTreatedAsNewSnapshot() {
+        tracker.start(old)
+        assertNull(tracker.repositoryFinished(old))
         assertNull(tracker.snapshotObserved(fresh))
         assertNull(tracker.snapshotComposed(fresh))
     }

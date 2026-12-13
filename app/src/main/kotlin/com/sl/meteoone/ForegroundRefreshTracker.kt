@@ -23,10 +23,11 @@ internal class ForegroundRefreshTracker(
         val baseline: Instant?,
         val started: Long,
         var repositoryMillis: Long? = null,
-        var observedGeneration: Instant? = null,
-        var observedMillis: Long? = null,
-        var composedMillis: Long? = null,
+        var committedGeneration: Instant? = null,
+        val observations: MutableMap<Instant, Observation> = linkedMapOf(),
     )
+
+    private data class Observation(val observedMillis: Long, var composedMillis: Long? = null)
 
     private var pending: Pending? = null
 
@@ -38,28 +39,33 @@ internal class ForegroundRefreshTracker(
         pending = null
     }
 
-    fun repositoryFinished(success: Boolean): ForegroundRefreshTiming? {
-        if (!success) {
+    fun repositoryFinished(generation: Instant?): ForegroundRefreshTiming? {
+        val state = pending ?: return null
+        if (generation == null || generation == state.baseline) {
             cancel()
             return null
         }
-        val state = pending ?: return null
-        if (state.repositoryMillis == null) state.repositoryMillis = elapsed(state)
+        state.repositoryMillis = elapsed(state)
+        state.committedGeneration = generation
+        state.observations.keys.retainAll(setOf(generation))
         return complete(state)
     }
 
     fun snapshotObserved(generation: Instant): ForegroundRefreshTiming? {
         val state = pending ?: return null
-        if (generation == state.baseline || state.observedGeneration != null) return null
-        state.observedGeneration = generation
-        state.observedMillis = elapsed(state)
+        if (generation == state.baseline || generation in state.observations) return null
+        if (state.committedGeneration?.let { it != generation } == true) return null
+        if (state.observations.size >= 4) {
+            state.observations.remove(state.observations.keys.first())
+        }
+        state.observations[generation] = Observation(elapsed(state))
         return complete(state)
     }
 
     fun snapshotComposed(generation: Instant): ForegroundRefreshTiming? {
         val state = pending ?: return null
-        if (generation != state.observedGeneration) return null
-        if (state.composedMillis == null) state.composedMillis = elapsed(state)
+        val observation = state.observations[generation] ?: return null
+        if (observation.composedMillis == null) observation.composedMillis = elapsed(state)
         return complete(state)
     }
 
@@ -68,9 +74,9 @@ internal class ForegroundRefreshTracker(
 
     private fun complete(state: Pending): ForegroundRefreshTiming? {
         val repository = state.repositoryMillis ?: return null
-        val observed = state.observedMillis ?: return null
-        val composed = state.composedMillis ?: return null
+        val observed = state.observations[state.committedGeneration] ?: return null
+        val composed = observed.composedMillis ?: return null
         cancel()
-        return ForegroundRefreshTiming(repository, observed, composed)
+        return ForegroundRefreshTiming(repository, observed.observedMillis, composed)
     }
 }
