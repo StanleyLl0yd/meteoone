@@ -15,11 +15,13 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.ResolverStyle
 import java.util.Locale
-import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.parsers.SAXParserFactory
 import javax.xml.parsers.ParserConfigurationException
-import org.w3c.dom.Element
+import org.xml.sax.Attributes
 import org.xml.sax.InputSource
 import org.xml.sax.SAXException
+import org.xml.sax.SAXParseException
+import org.xml.sax.helpers.DefaultHandler
 import java.io.IOException
 
 private const val CACHE_HOST = "wis2globalcache.s3.us-east-1.amazonaws.com"
@@ -28,6 +30,8 @@ private const val MAX_LIST_BYTES = 128L * 1024
 private const val MAX_OBJECT_BYTES = 64L * 1024
 private const val MAX_KEYS = 100
 private val STATION_ID = Regex("[0-9]{5}")
+private const val VARIANT_PATTERN = "(?:_[0-9]{8}T[0-9]{6}Z)?-[0-9]{10}\\.0"
+private val VARIANT = Regex(VARIANT_PATTERN)
 private val DAY_FORMAT = DateTimeFormatter.BASIC_ISO_DATE
 private val TIME_FORMAT = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss", Locale.ROOT)
     .withResolverStyle(ResolverStyle.STRICT)
@@ -50,10 +54,11 @@ internal data class Wis2SynopStation(val centre: Wis2SynopCentre, val wmoId: Str
         return keyBase + DAY_FORMAT.format(day)
     }
 
-    fun objectKey(observedAt: Instant): String {
+    fun objectKey(observedAt: Instant, variant: String = ""): String {
+        require(variant.isEmpty() || VARIANT.matches(variant))
         val utc = observedAt.atOffset(ZoneOffset.UTC)
         require(utc.year in 1900..9999 && utc.nano == 0)
-        return keyBase + TIME_FORMAT.format(utc) + ".bufr4"
+        return keyBase + TIME_FORMAT.format(utc) + variant + ".bufr4"
     }
 }
 
@@ -61,10 +66,11 @@ internal data class Wis2SynopObject(
     val station: Wis2SynopStation,
     val namedTime: Instant,
     val bytes: Int,
+    val variant: String = "",
 ) {
     init {
         require(bytes.toLong() in 12..MAX_OBJECT_BYTES)
-        station.objectKey(namedTime)
+        station.objectKey(namedTime, variant)
     }
 }
 
@@ -87,7 +93,7 @@ internal class Wis2SynopSource(private val transport: BoundedHttpsTransport) {
     }
 
     fun fetch(ref: Wis2SynopObject): Wis2ReadResult<ByteArray> {
-        val uri = URI.create("https://$CACHE_HOST/${ref.station.objectKey(ref.namedTime)}")
+        val uri = URI.create("https://$CACHE_HOST/${ref.station.objectKey(ref.namedTime, ref.variant)}")
         return when (val response = read(uri, MAX_OBJECT_BYTES)) {
             is Wis2ReadResult.Unavailable -> response
             is Wis2ReadResult.Available -> {
@@ -120,35 +126,41 @@ internal class Wis2SynopSource(private val transport: BoundedHttpsTransport) {
             .onUnmappableCharacter(CodingErrorAction.REPORT)
             .decode(ByteBuffer.wrap(body)).toString().removePrefix("\uFEFF")
         require("<!" !in xml && '\u0000' !in xml)
-        val builder = DocumentBuilderFactory.newInstance().apply {
+        val handler = ListingHandler(station.dayPrefix(day))
+        val reader = SAXParserFactory.newInstance().apply {
             isNamespaceAware = true
             isValidating = false
-            setFeature("http://xml.org/sax/features/external-general-entities", false)
-            setFeature("http://xml.org/sax/features/external-parameter-entities", false)
-        }.newDocumentBuilder()
-        builder.setEntityResolver { _, _ -> throw SAXException("External entity forbidden") }
-        val root = builder.parse(InputSource(StringReader(xml))).documentElement
-        require(root.namespaceURI == S3_NAMESPACE && root.localName == "ListBucketResult")
-        val prefix = station.dayPrefix(day)
-        require(root.field("Prefix") == prefix)
-        val contents = root.children("Contents")
-        require(contents.size <= MAX_KEYS && root.field("KeyCount").toInt() == contents.size)
-        when (root.field("IsTruncated")) {
-            "true" -> Wis2ReadResult.Unavailable(Wis2ReadFailure.INCOMPLETE_LIST)
-            "false" -> {
-                val pattern = Regex(Regex.escape(prefix) + "T[0-9]{6}\\.bufr4")
-                val objects = contents.map { element ->
-                    val key = element.field("Key")
-                    require(pattern.matches(key))
-                    val time = LocalDateTime.parse(key.substringAfterLast('_').removeSuffix(".bufr4"), TIME_FORMAT)
+        }.newSAXParser().xmlReader
+        reader.setFeature("http://xml.org/sax/features/external-general-entities", false)
+        reader.setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+        reader.entityResolver = org.xml.sax.EntityResolver { _, _ -> throw SAXException("External entity forbidden") }
+        reader.contentHandler = handler
+        reader.errorHandler = handler
+        reader.parse(InputSource(StringReader(xml)))
+        val (entries, truncated) = handler.result()
+        if (truncated) {
+            Wis2ReadResult.Unavailable(Wis2ReadFailure.INCOMPLETE_LIST)
+        } else {
+            val prefix = station.dayPrefix(day)
+            val pattern = Regex(Regex.escape(prefix) + "(T[0-9]{6})($VARIANT_PATTERN)?\\.bufr4")
+            val temporary = Regex(Regex.escape(prefix) + "T[0-9]{6}(\\.[0-9]{1,12})")
+            val objects = entries.mapNotNull { (key, size) ->
+                val match = pattern.matchEntire(key)
+                if (match == null) {
+                    // Temporary object names observed in the public cache are not complete BUFR objects.
+                    require(temporary.matches(key))
+                    null
+                } else {
+                    val time = LocalDateTime.parse(DAY_FORMAT.format(day) + match.groupValues[1], TIME_FORMAT)
                         .toInstant(ZoneOffset.UTC)
-                    require(time.atOffset(ZoneOffset.UTC).toLocalDate() == day && key == station.objectKey(time))
-                    Wis2SynopObject(station, time, element.field("Size").toInt())
-                }.sortedBy(Wis2SynopObject::namedTime)
-                require(objects.map(Wis2SynopObject::namedTime).distinct().size == objects.size)
-                Wis2ReadResult.Available(objects)
-            }
-            else -> invalid()
+                    val variant = match.groupValues[2]
+                    require(key == station.objectKey(time, variant))
+                    Wis2SynopObject(station, time, size, variant)
+                }
+            }.sortedWith(compareBy<Wis2SynopObject> { it.namedTime }.thenBy { it.variant })
+            // Same-time revisions remain distinct transport objects. They must be resolved
+            // against decoded evidence before a single observation is admitted.
+            Wis2ReadResult.Available(objects)
         }
     } catch (_: IllegalArgumentException) {
         invalid()
@@ -162,19 +174,84 @@ internal class Wis2SynopSource(private val transport: BoundedHttpsTransport) {
         invalid()
     }
 
-    private fun Element.children(name: String): List<Element> =
-        (0 until childNodes.length).mapNotNull { childNodes.item(it) as? Element }
-            .filter { it.namespaceURI == S3_NAMESPACE && it.localName == name }
+    private fun invalid() = Wis2ReadResult.Unavailable(Wis2ReadFailure.INVALID_DATA)
+}
 
-    private fun Element.field(name: String): String {
-        val fields = children(name)
-        require(fields.size == 1)
-        val field = fields.single()
-        require((0 until field.childNodes.length).none { field.childNodes.item(it) is Element })
-        return field.textContent
+
+private class ListingHandler(private val prefix: String) : DefaultHandler() {
+    private val stack = ArrayList<String>(6)
+    private val fields = mutableMapOf<String, String>()
+    private val entries = linkedMapOf<String, Int>()
+    private var contents = 0
+    private var key: String? = null
+    private var size: Int? = null
+    private var capture: String? = null
+    private val value = StringBuilder()
+
+    override fun startElement(uri: String, localName: String, qName: String, attributes: Attributes) {
+        require(uri == S3_NAMESPACE && stack.size < 6 && capture == null)
+        if (stack.isEmpty()) require(localName == "ListBucketResult")
+        if (stack.size == 1 && localName == "Contents") {
+            require(++contents <= MAX_KEYS)
+            key = null
+            size = null
+        }
+        if (stack.size == 1 && localName in setOf("Prefix", "KeyCount", "IsTruncated") ||
+            stack.size == 2 && stack.last() == "Contents" && localName in setOf("Key", "Size")
+        ) {
+            capture = localName
+            value.setLength(0)
+        }
+        stack += localName
     }
 
-    private fun invalid() = Wis2ReadResult.Unavailable(Wis2ReadFailure.INVALID_DATA)
+    override fun characters(ch: CharArray, start: Int, length: Int) {
+        if (capture != null) {
+            require(value.length + length <= 512)
+            value.append(ch, start, length)
+        }
+    }
+
+    override fun endElement(uri: String, localName: String, qName: String) {
+        require(stack.lastOrNull() == localName)
+        if (capture == localName) {
+            val text = value.toString()
+            when (localName) {
+                "Key" -> {
+                    require(key == null)
+                    key = text
+                }
+                "Size" -> {
+                    require(size == null)
+                    size = text.toInt()
+                    require(requireNotNull(size) >= 0)
+                }
+                else -> require(fields.put(localName, text) == null)
+            }
+            capture = null
+        }
+        if (stack.size == 2 && localName == "Contents") {
+            val objectKey = requireNotNull(key)
+            require(objectKey.startsWith(prefix))
+            require(entries.put(objectKey, requireNotNull(size)) == null)
+        }
+        stack.removeAt(stack.lastIndex)
+    }
+
+    override fun error(e: SAXParseException) { throw e }
+    override fun fatalError(e: SAXParseException) { throw e }
+
+    fun result(): Pair<Map<String, Int>, Boolean> {
+        require(stack.isEmpty())
+        require(fields["Prefix"] == prefix && fields["KeyCount"]?.toIntOrNull() == contents)
+        require(entries.size == contents)
+        val truncated = when (fields["IsTruncated"]) {
+            "true" -> true
+            "false" -> false
+            else -> throw IllegalArgumentException("Invalid list truncation flag")
+        }
+        return entries.toMap() to truncated
+    }
 }
 
 internal fun isSingleBufr4(body: ByteArray): Boolean {

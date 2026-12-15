@@ -59,6 +59,32 @@ class Wis2SynopSourceTest {
     }
 
     @Test
+    fun keepsObservedRevisionsSeparateAndSkipsOnlyKnownTemporaryNames() {
+        val revision = "-1797261893.0"
+        val datedRevision = "_20261214T152306Z-1797261893.0"
+        val revised = station.objectKey(stamp, revision)
+        val dated = station.objectKey(stamp, datedRevision)
+        val temporary = key.removeSuffix(".bufr4") + ".90496290"
+        val payload = byteArrayOf(66, 85, 70, 82, 0, 0, 12, 4, 55, 55, 55, 55)
+        val transport = RecordingTransport { request ->
+            if (request.uri.rawQuery != null) response(listing(listOf(dated, temporary, revised, key)).encodeToByteArray())
+            else response(payload)
+        }
+        val source = Wis2SynopSource(transport)
+        val refs = assertIs<Wis2ReadResult.Available<List<Wis2SynopObject>>>(source.listDay(station, day)).value
+        assertEquals(listOf("", revision, datedRevision), refs.map { it.variant })
+        assertTrue(refs.all { it.namedTime == stamp })
+        source.fetch(refs.last())
+        assertEquals("/$dated", transport.requests.last().uri.rawPath)
+        assertFailsWith<IllegalArgumentException> { station.objectKey(stamp, "/../x") }
+
+        val unknown = Wis2SynopSource(RecordingTransport {
+            response(listing(listOf(key, key.removeSuffix(".bufr4") + ".unknown")).encodeToByteArray())
+        })
+        assertEquals(Wis2ReadResult.Unavailable(Wis2ReadFailure.INVALID_DATA), unknown.listDay(station, day))
+    }
+
+    @Test
     fun incompleteListingNeverReturnsPartialEvidence() {
         val source = Wis2SynopSource(RecordingTransport {
             response(listing(listOf(key), truncated = true).encodeToByteArray())
