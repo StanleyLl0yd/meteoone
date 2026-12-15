@@ -42,6 +42,7 @@ internal fun createAndroidForecastRepository(context: Context): ForecastReposito
         diagnostics = diagnostics,
     )
     val coordinator = productionM4VerificationEvidenceCoordinator(
+        context = appContext,
         historyStore = ForecastSnapshotDatabase.openVerificationHistory(appContext),
         observationStore = ForecastSnapshotDatabase.openVerificationObservations(appContext),
         diagnostics = diagnostics,

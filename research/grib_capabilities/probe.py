@@ -25,7 +25,7 @@ USER_AGENT = (
 MAX_NOAA_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_ECMWF_INDEX_BYTES = 2 * 1024 * 1024
 MAX_ECMWF_FIELD_BYTES = 16 * 1024 * 1024
-MAX_DWD_COMPRESSED_BYTES = 8 * 1024 * 1024
+MAX_DWD_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_DWD_DECOMPRESSED_BYTES = 64 * 1024 * 1024
 NOAA_REQUEST_SPACING_SECONDS = 10
 ALLOWED_SOURCE_HOSTS = frozenset(
@@ -433,33 +433,30 @@ def probe_dwd(
     forecast_hour: int,
     samples_dir: Path,
 ) -> list[DownloadedSample]:
-    date, cycle, run_token = _run_tokens(model_run)
-    del date
+    date = model_run.astimezone(timezone.utc).strftime("%Y-%m-%d")
+    _, cycle, _ = _run_tokens(model_run)
     forecast_token = f"{forecast_hour:03d}"
-    base = f"https://opendata.dwd.de/weather/nwp/icon/grib/{cycle}"
+    base = "https://opendata.dwd.de/weather/nwp/v1/m/icon/p"
     samples: list[DownloadedSample] = []
 
-    for field, (directory, token) in DWD_FIELDS.items():
-        filename = (
-            f"icon_global_icosahedral_single-level_{run_token}_"
-            f"{forecast_token}_{token}.grib2.bz2"
-        )
-        url = f"{base}/{directory}/{filename}"
-        compressed, status, final_url = _fetch_bounded(
+    for field, (_, token) in DWD_FIELDS.items():
+        url = f"{base}/{token}/r/{date}T{cycle}%3A00/s/PT{forecast_token}H00M.grib2"
+        payload, status, final_url = _fetch_bounded(
             url,
-            max_bytes=MAX_DWD_COMPRESSED_BYTES,
+            max_bytes=MAX_DWD_RESPONSE_BYTES,
             require_status=200,
         )
-        raw = _decompress_bzip2_bounded(
-            compressed,
-            max_bytes=MAX_DWD_DECOMPRESSED_BYTES,
+        compressed = payload.startswith(b"BZh")
+        raw = (
+            _decompress_bzip2_bounded(payload, max_bytes=MAX_DWD_DECOMPRESSED_BYTES)
+            if compressed else payload
         )
         messages = inspect_grib2(raw)
         if len(messages) != 1:
             raise RuntimeError(
                 f"DWD field {field} returned {len(messages)} GRIB messages; expected 1"
             )
-        _save_sample(samples_dir, "dwd", field, compressed, ".grib2.bz2")
+        _save_sample(samples_dir, "dwd", field, payload, ".grib2.bz2" if compressed else ".grib2")
         samples.append(
             DownloadedSample(
                 provider="DWD_OPEN_DATA",
@@ -470,8 +467,8 @@ def probe_dwd(
                 raw_size=len(raw),
                 raw_sha256=_sha256(raw),
                 messages=messages,
-                compressed_size=len(compressed),
-                compressed_sha256=_sha256(compressed),
+                compressed_size=len(payload) if compressed else None,
+                compressed_sha256=_sha256(payload) if compressed else None,
             )
         )
     return samples

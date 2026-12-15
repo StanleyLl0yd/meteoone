@@ -14,14 +14,14 @@ DATA_ROOT = ROOT / "forecast" / "data"
 MANIFEST_PATH = DATA_ROOT / "native" / "manifest.json"
 PROVENANCE_PATH = DATA_ROOT / "native" / "generated-provenance.json"
 
-EXPECTED_MANIFEST_SHA256 = "1225e5f40ba63db456160f73114c5dd4fbfdeea39629db9dd993d304ea57fb5f"
-EXPECTED_PROVENANCE_SHA256 = "1a431dab2a5d08979cafadf6516e17677df22ea34b0c54e3a32c6a56228f858e"
+EXPECTED_MANIFEST_SHA256 = "bda61ba5c8d9767ab8f6dd467908cf67ee8cdece01f1406c7e874adc26b00a9d"
+EXPECTED_PROVENANCE_SHA256 = "72fece7f5c800b2799174d5addad230426cfcf619773b7791a91c4e188f3b4c1"
 EXPECTED_PROVENANCE = {
     "run_attempt": 1,
-    "run_id": 34834603450,
+    "run_id": 49595081635,
     "schema_version": 1,
-    "source_sha": "2f675e3541ccaff08fd7ff998133d0fb46e769a7",
-    "workflow": "GRIB Native Bundle",
+    "source_sha": "06be64cf46866c714cac78c5aafdc73a894e0182",
+    "workflow": "One-time shared GRIB and SYNOP JNI regression",
 }
 EXPECTED_MANIFEST_METADATA = {
     "schema_version": 1,
