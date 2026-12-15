@@ -1,0 +1,74 @@
+name: One-time pinned GRIB and BUFR native regression
+
+on:
+  push:
+    branches: [probe/wis2-pinned-native-regression-20261215]
+    paths: [.github/workflows/one-time-wis2-pinned-native-regression-20261215.yml]
+
+permissions: {}
+
+concurrency:
+  group: grib-production-jni-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-jni-corpus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      actions: read
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify CI supply-chain policy
+        run: python3 scripts/verify_ci_supply_chain.py
+
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+
+      - name: Install independent host reference decoder
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-eccodes
+          dpkg-query -W python3-eccodes libeccodes0
+
+      - name: Fetch immutable WIS2 corpus
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16903837403/zip" > "$RUNNER_TEMP/wis2.zip"
+          printf '%s  %s\n' '3340b18e07199dc3d3129350a045530f1958b0516aa2c439571c9785dc591bcf' "$RUNNER_TEMP/wis2.zip" | sha256sum -c -
+
+      - name: Run production JNI against immutable provider corpus
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVIDENCE_DIR: research-output/grib-production-jni
+        run: |
+          set -euo pipefail
+          bash -n research/grib_decoder_candidates/run_production_jni_corpus_regression.sh
+          bash research/grib_decoder_candidates/run_production_jni_corpus_regression.sh
+
+      - name: Upload production JNI regression evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: meteoone-wis2-pinned-native-regression-${{ github.run_id }}
+          path: research-output/grib-production-jni
+          if-no-files-found: warn
+          retention-days: 90
+          compression-level: 6

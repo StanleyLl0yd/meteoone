@@ -199,7 +199,7 @@ cmake -S "$src_root/eccodes" -B "$build_root/eccodes" \
   -DCMAKE_PREFIX_PATH="$host_aec" \
   -DBUILD_SHARED_LIBS=ON \
   -DENABLE_PRODUCT_GRIB=ON \
-  -DENABLE_PRODUCT_BUFR=OFF \
+  -DENABLE_PRODUCT_BUFR=ON \
   -DENABLE_AEC=ON \
   -DENABLE_USE_SHARED_LIB_AEC=ON \
   -DENABLE_EXAMPLES=OFF \
@@ -274,3 +274,15 @@ sha256sum \
   research/grib_decoder_candidates/production_jni/ProductionJniCorpusRegression.java \
   "$jni_library" \
   > "$EVIDENCE_DIR/production-jni-sha256.txt"
+
+# Isolated test-only native SYNOP candidate, not linked to the Android app.
+cc -std=c11 -O2 -Wall -Wextra -Werror \
+  -I"$host_eccodes/include" research/wis2_native_candidate/surface_probe.c \
+  -L"$eccodes_lib_dir" -leccodes -lm \
+  -Wl,-rpath,"$eccodes_lib_dir" -Wl,-rpath,"$aec_lib_dir" \
+  -Wl,-rpath-link,"$aec_lib_dir" \
+  -o "$build_root/wis2-surface-probe"
+# Distro reference runs in its own process with candidate libraries absent.
+env -u LD_LIBRARY_PATH /usr/bin/python3 research/wis2_native_candidate/compare_reference.py \
+  "$RUNNER_TEMP/wis2.zip" "$build_root/wis2-surface-probe" "$definitions_dir" \
+  | tee "$EVIDENCE_DIR/wis2-pinned-equivalence.txt"
