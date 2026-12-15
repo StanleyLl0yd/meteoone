@@ -27,7 +27,7 @@ import java.io.IOException
 private const val CACHE_HOST = "wis2globalcache.s3.us-east-1.amazonaws.com"
 private const val S3_NAMESPACE = "http://s3.amazonaws.com/doc/2006-03-01/"
 private const val MAX_LIST_BYTES = 128L * 1024
-private const val MAX_OBJECT_BYTES = 64L * 1024
+private const val MAX_OBJECT_BYTES = 4L * 1024
 private const val MAX_KEYS = 100
 private val STATION_ID = Regex("[0-9]{5}")
 private const val VARIANT_PATTERN = "(?:_[0-9]{8}T[0-9]{6}Z)?-[0-9]{10}\\.0"

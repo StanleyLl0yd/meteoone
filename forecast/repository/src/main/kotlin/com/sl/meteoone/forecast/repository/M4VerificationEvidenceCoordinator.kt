@@ -321,9 +321,10 @@ internal class M4VerificationEvidenceCoordinator(
     ): StoredVerificationObservationSeries? {
         val wis2 = if (wis2Source == null) emptyList() else readStoredSeries(
             WIS2_SURFACE_SOURCE_IDS, coordinate, elevationMeters, fromInclusive, endInclusive,
+            stopAfter = { it.isFreshWis2(endInclusive) },
         )
         wis2.firstOrNull { it.isFreshWis2(endInclusive) }?.let { return it }
-        return readStoredSeries(setOf(GHCNH_SOURCE_ID), coordinate, elevationMeters, fromInclusive, endInclusive)
+        return readStoredSeries(setOf(GHCNH_SOURCE_ID), coordinate, elevationMeters, fromInclusive, endInclusive, stopAfter = { true })
             .firstOrNull() ?: wis2.firstOrNull()
     }
 
@@ -333,16 +334,21 @@ internal class M4VerificationEvidenceCoordinator(
         elevationMeters: Int?,
         fromInclusive: Instant,
         endInclusive: Instant,
+        stopAfter: (StoredVerificationObservationSeries) -> Boolean = { false },
     ): List<StoredVerificationObservationSeries> {
         val stations = sourceIds.sorted().flatMap { sourceId ->
             observationStore.readStations(sourceId).filter { it.sourceId == sourceId }
         }
         val ranked = storedStationRanker.rankStoredStations(coordinate, elevationMeters, stations)
-        return ranked.mapNotNull { station ->
+        val result = ArrayList<StoredVerificationObservationSeries>()
+        for (station in ranked) {
             currentCoroutineContext().ensureActive()
-            observationStore.readSince(station.sourceId, station.stationId, fromInclusive)
-                ?.boundedAt(endInclusive)?.takeIf { it.hasUsableEvidence() }
+            val series = observationStore.readSince(station.sourceId, station.stationId, fromInclusive)
+                ?.boundedAt(endInclusive)?.takeIf { it.hasUsableEvidence() } ?: continue
+            result += series
+            if (stopAfter(series)) break
         }
+        return result
     }
 
     private suspend fun refreshWis2(

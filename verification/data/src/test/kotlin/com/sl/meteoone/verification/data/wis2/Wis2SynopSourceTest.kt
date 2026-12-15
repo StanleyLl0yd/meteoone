@@ -35,7 +35,7 @@ class Wis2SynopSourceTest {
         assertEquals("list-type=2&prefix=${station.dayPrefix(day)}&max-keys=100", transport.requests[0].uri.rawQuery)
         assertEquals(128L * 1024, transport.requests[0].maxResponseBytes)
         assertEquals("/$key", transport.requests[1].uri.rawPath)
-        assertEquals(64L * 1024, transport.requests[1].maxResponseBytes)
+        assertEquals(4L * 1024, transport.requests[1].maxResponseBytes)
     }
 
     @Test

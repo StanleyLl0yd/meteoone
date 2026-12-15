@@ -75,3 +75,7 @@ Version 0.4.6 uses the verified NOAA NODD distribution first with bounded NCEI f
 ## Availability and fair history bootstrap
 
 0.4.7 may report `GHCNH_AVAILABILITY_DOWNLOAD` or `GHCNH_AVAILABILITY_PARSE` with the fixed NODD endpoint. Failed/incomplete object lists do not prove absence; annual-file presence does not prove recent measurements. Consecutive exact-run reports may defer already attempted dates for an hour and advance through missing dates, especially ones overlapping retained actual observations. No private prefix, URL, station or coordinate is included.
+
+## WIS2 candidate evidence
+
+The opt-in report separates selected-series counts as `M4 GHCNh observations` and `M4 WIS2 observations`, with a fixed `M4 observation source` label. Counts describe selected usable evidence, not all stations, cached objects or independent samples. `M4 WIS2 issue` currently records aggregate acquisition outcomes only; no raw exception or station identifier. Verify a signed ARM64 APK with a qualified local WIS2 station, two ordinary refreshes and explicit diagnostic refreshes, actual WIS2 observations/matches, unchanged cached forecast during maintenance, historical accumulation, safe equal fallback and offline cache. Existing real usable GHCNh evidence also remains eligible where WIS2 is unavailable. WIS2 precipitation is not admitted until its exact interval and QC semantics are qualified; no threshold relaxation.
