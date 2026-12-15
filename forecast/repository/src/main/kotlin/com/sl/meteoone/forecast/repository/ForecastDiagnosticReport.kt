@@ -70,6 +70,7 @@ data class ForecastDiagnosticReport(
     val wis2Observations: Int = 0,
     val selectedObservationSource: ForecastObservationSource? = null,
     val m4DeliveredRunResults: ForecastM4DeliveredRunResults? = null,
+    val m4IndividualRunResults: ForecastM4RunResults? = null,
 ) {
     /** Strict field allowlist: no coordinates, station IDs, paths, URLs or network exceptions. */
     fun sanitizedText(version: String, abi: String): String = buildString {
@@ -99,6 +100,9 @@ data class ForecastDiagnosticReport(
         appendLine("M4 exact run attempted: $exactRunAcquisitionAttempted")
         m4RunResults?.let {
             appendLine("M4 exact run results: acquired=${it.acquired} failed=${it.failed} retained=${it.retained} skipped=${it.skipped}")
+        }
+        m4IndividualRunResults?.let {
+            appendLine("M4 individual run results: acquired=${it.acquired} failed=${it.failed}")
         }
         appendLine("M4 stored runs: $storedRuns")
         m4DeliveredRunResults?.let {
@@ -159,6 +163,7 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     private var failureKind: M4DiagnosticFailureKind? = null
     private var runResults: ForecastM4RunResults? = null
     private var deliveredRunResults: ForecastM4DeliveredRunResults? = null
+    private var individualRunResults: ForecastM4RunResults? = null
     private val timingsMillis = mutableMapOf<ForecastDiagnosticTiming, Long>()
 
     @Synchronized
@@ -208,6 +213,7 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
             timingsMillis = timingsMillis.toMap(),
             m4RunResults = runResults,
             m4DeliveredRunResults = deliveredRunResults,
+            m4IndividualRunResults = individualRunResults,
             m4FailureStage = m4CurrentStage.takeIf { preparationFailed },
             m4FailureKind = failureKind,
         )
@@ -286,6 +292,15 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     }
 
     @Synchronized
+    override fun m4IndividualRunResults(acquired: Int, failed: Int) {
+        if (active) individualRunResults = ForecastM4RunResults(
+            acquired.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
+            failed.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
+            retained = 0,
+        )
+    }
+
+    @Synchronized
     fun m4DeliveredRunResults(result: ForecastM4DeliveredRunResults) {
         if (!active) return
         deliveredRunResults = result.copy(
@@ -326,6 +341,7 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
         failureKind = null
         runResults = null
         deliveredRunResults = null
+        individualRunResults = null
         timingsMillis.clear()
     }
 }
