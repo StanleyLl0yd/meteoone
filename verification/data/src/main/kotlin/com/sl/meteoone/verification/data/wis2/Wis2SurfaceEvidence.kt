@@ -19,6 +19,8 @@ private const val MAX_REVISIONS_PER_TIME = 4
 private val CACHE_WINDOW = Duration.ofHours(24)
 private val ACQUISITION_BUDGET = Duration.ofSeconds(45)
 
+val WIS2_SURFACE_SOURCE_IDS: Set<String> = Wis2SynopCentre.entries.map { "wmo-wis2-synop:${it.path}" }.toSet()
+
 internal data class Wis2CatalogEntry(
     val ref: Wis2SynopStation,
     val station: ObservationStation,

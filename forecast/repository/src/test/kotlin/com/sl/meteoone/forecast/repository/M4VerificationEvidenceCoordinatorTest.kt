@@ -20,6 +20,7 @@ import com.sl.meteoone.forecast.data.execution.ExactRunSourceIdentity
 import com.sl.meteoone.forecast.domain.M4DiagnosticStage
 import com.sl.meteoone.forecast.domain.M4DiagnosticFailureKind
 import com.sl.meteoone.verification.data.ghcnh.GHCNH_SOURCE_ID
+import com.sl.meteoone.verification.data.wis2.Wis2SurfaceSeries
 import com.sl.meteoone.verification.data.ghcnh.GhcnhObservationSeries
 import com.sl.meteoone.verification.data.ghcnh.GhcnhObservationsResult
 import com.sl.meteoone.verification.data.ghcnh.GhcnhStationCandidate
@@ -58,6 +59,67 @@ class M4VerificationEvidenceCoordinatorTest {
         longitude = 30.3,
         elevationMeters = 4.0,
     )
+
+    @Test
+    fun freshWis2IsAcquiredDespiteFreshGhcnhAndUsedOnlyAfterLocalArchive() = runBlocking {
+        val wis2Station = station.copy(sourceId = "wmo-wis2-synop:ru-roshydromet", stationId = "0-20000-0-26063")
+        val run = storedRun(ModelFamily.NOAA_GFS, evaluatedAt.minus(Duration.ofDays(1)))
+        val history = FakeHistoryStore(listOf(run))
+        val observations = FakeObservationStore(listOf(
+            StoredVerificationObservationSeries(station, listOf(surface(station, evaluatedAt.minusSeconds(60))), emptyList()),
+        ))
+        val producer = RecordingSampleProducer()
+        var attempts = 0
+        val coordinator = M4VerificationEvidenceCoordinator(
+            historyStore = history,
+            observationStore = observations,
+            exactRunSource = M4ExactRunSource { _, _, _, _, _, _ -> ExactRunAcquisitionResult(emptyList(), emptyList()) },
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> error("GHCNh should be reserve") },
+            observationSource = M4ObservationSource { _, _, _ -> error("GHCNh should be reserve") },
+            sampleProducer = producer,
+            wis2Source = M4FreshObservationSource { _, _, _, end, _ ->
+                attempts++
+                Wis2SurfaceSeries(wis2Station, listOf(surface(wis2Station, end.minusSeconds(60))))
+            },
+        )
+
+        coordinator.prepareStoredSamples(coordinate, 12, evaluatedAt)
+        assertEquals(0, attempts)
+        assertEquals(listOf(station), producer.usedStations)
+        producer.usedStations.clear()
+
+        coordinator.catchUp(coordinate, 12, "UTC", evaluatedAt)
+        assertEquals(1, attempts)
+        assertEquals(1, observations.archiveCalls)
+        assertTrue(producer.usedStations.isEmpty())
+        coordinator.prepareStoredSamples(coordinate, 12, evaluatedAt.plusSeconds(60))
+        assertEquals(listOf(wis2Station), producer.usedStations)
+        coordinator.catchUp(coordinate, 12, "UTC", evaluatedAt.plusSeconds(60))
+        assertEquals(1, attempts)
+    }
+
+    @Test
+    fun unavailableWis2KeepsGhcnhEvidenceAndDoesNotCombineSources() = runBlocking {
+        val run = storedRun(ModelFamily.NOAA_GFS, evaluatedAt.minus(Duration.ofDays(1)))
+        val wis2Station = station.copy(sourceId = "wmo-wis2-synop:ru-roshydromet", stationId = "0-20000-0-26063")
+        val observations = FakeObservationStore(listOf(
+            StoredVerificationObservationSeries(station, listOf(surface(station, evaluatedAt.minusSeconds(60))), emptyList()),
+            StoredVerificationObservationSeries(wis2Station, listOf(surface(wis2Station, evaluatedAt.minus(Duration.ofDays(2)))), emptyList()),
+        ))
+        val producer = RecordingSampleProducer()
+        val coordinator = M4VerificationEvidenceCoordinator(
+            historyStore = FakeHistoryStore(listOf(run)),
+            observationStore = observations,
+            exactRunSource = M4ExactRunSource { _, _, _, _, _, _ -> ExactRunAcquisitionResult(emptyList(), emptyList()) },
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> error("Fresh stored reserve sufficient") },
+            observationSource = M4ObservationSource { _, _, _ -> error("Fresh stored reserve sufficient") },
+            sampleProducer = producer,
+            wis2Source = M4FreshObservationSource { _, _, _, _, _ -> null },
+        )
+        coordinator.prepareSamples(coordinate, 12, "UTC", evaluatedAt)
+        assertEquals(listOf(station), producer.usedStations)
+        assertEquals(0, observations.archiveCalls)
+    }
 
     @Test
     fun foregroundEvidenceUsesOnlyCommittedLocalPastRunsAndNeverAcquires() = runBlocking {

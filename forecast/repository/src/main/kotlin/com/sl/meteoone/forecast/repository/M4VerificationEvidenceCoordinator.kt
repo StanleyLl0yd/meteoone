@@ -7,6 +7,7 @@ import com.sl.meteoone.core.database.StoredVerificationObservationSeries
 import com.sl.meteoone.core.database.VerificationObservationStore
 import com.sl.meteoone.core.database.VerificationSampleProducer
 import android.database.sqlite.SQLiteException
+import android.content.Context
 import com.sl.meteoone.core.model.ForecastCoordinate
 import com.sl.meteoone.core.model.ForecastProvider
 import com.sl.meteoone.core.model.SourceForecast
@@ -36,6 +37,13 @@ import com.sl.meteoone.verification.data.ghcnh.GhcnhStationCandidateRanker
 import com.sl.meteoone.verification.data.ghcnh.GhcnhStationCandidateSource
 import com.sl.meteoone.verification.data.ghcnh.GhcnhStationCandidatesResult
 import com.sl.meteoone.verification.domain.VerificationSample
+import com.sl.meteoone.verification.domain.ObservationStation
+import com.sl.meteoone.verification.data.wis2.WIS2_SURFACE_SOURCE_IDS
+import com.sl.meteoone.verification.data.wis2.Wis2StationCatalog
+import com.sl.meteoone.verification.data.wis2.Wis2SurfaceAcquirer
+import com.sl.meteoone.verification.data.wis2.Wis2SurfaceSeries
+import com.sl.meteoone.forecast.data.grib.androidWis2SurfaceDecoder
+import com.sl.meteoone.forecast.domain.ForecastObservationSource
 import java.io.IOException
 import java.time.Duration
 import java.time.Instant
@@ -53,6 +61,7 @@ private const val M4_MAX_RUNS_PER_REFRESH = 2
 private const val M4_RUN_LOOKBACK_DAYS = 30L
 private val M4_SAMPLE_WINDOW: Duration = Duration.ofDays(M4_RUN_LOOKBACK_DAYS)
 private val M4_OBSERVATION_REFRESH_AGE: Duration = Duration.ofDays(7)
+private val M4_WIS2_FRESH_AGE: Duration = Duration.ofHours(24)
 private val M4_PUBLICATION_GUARD: Duration = Duration.ofHours(7)
 private val M4_RETRY_COOLDOWN: Duration = Duration.ofHours(1)
 private val M4_FORECAST_HORIZON: Duration = Duration.ofHours(72)
@@ -90,6 +99,16 @@ internal fun interface M4ObservationSource {
     ): GhcnhObservationsResult
 }
 
+internal fun interface M4FreshObservationSource {
+    suspend fun acquire(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        startInclusive: Instant,
+        endExclusive: Instant,
+        alreadyStored: Map<ObservationStation, Set<Instant>>,
+    ): Wis2SurfaceSeries?
+}
+
 internal fun interface M4VerificationEvidenceSource {
     suspend fun prepareSamples(
         coordinate: ForecastCoordinate,
@@ -108,9 +127,11 @@ internal class M4VerificationEvidenceCoordinator(
     private val sampleProducer: VerificationSampleProducer = DefaultVerificationSampleProducer(),
     private val storedStationRanker: GhcnhStationCandidateRanker = GhcnhStationCandidateRanker(),
     private val diagnostics: ForecastDiagnosticProbe = NoOpForecastDiagnosticProbe,
+    private val wis2Source: M4FreshObservationSource? = null,
 ) : M4VerificationEvidenceSource {
     private var attemptCoordinate: ForecastCoordinate? = null
     private val lastAttempts = mutableMapOf<Instant, Instant>()
+    private var lastWis2Attempt: Triple<ForecastCoordinate, Int?, Instant>? = null
 
     suspend fun prepareStoredSamples(
         coordinate: ForecastCoordinate,
@@ -212,6 +233,15 @@ internal class M4VerificationEvidenceCoordinator(
             diagnostics.m4StoredRuns(history.size)
         }
 
+        // WIS2 has short retention: try fresh observations independently of exact-run acquisition
+        // or the age of a GHCNh archive. This is never part of ordinary foreground preparation.
+        refreshWis2(coordinate, elevationMeters, fromInclusive, evaluatedAt)?.let {
+            observations = it
+        }
+        if (observations?.isFreshWis2(evaluatedAt) == true) {
+            return AcquiredEvidence(history, observations)
+        }
+
         val shouldRefreshObservations =
             observations == null ||
                 (
@@ -240,6 +270,7 @@ internal class M4VerificationEvidenceCoordinator(
     ): List<VerificationSample> {
         val (history, selectedObservations) = acquireEvidence(coordinate, elevationMeters, timeZoneId, evaluatedAt)
         if (selectedObservations == null) {
+            diagnostics.m4ObservationSource(null)
             diagnostics.m4Evidence(observationCount = 0, samples = emptyMap())
             return emptyList()
         }
@@ -247,6 +278,10 @@ internal class M4VerificationEvidenceCoordinator(
             selectedObservations.surfaceObservations.size + selectedObservations.precipitationObservations.size
         } else 0
         if (diagnostics.collecting) {
+            diagnostics.m4ObservationSource(
+                if (selectedObservations.station.sourceId in WIS2_SURFACE_SOURCE_IDS) ForecastObservationSource.WIS2
+                else ForecastObservationSource.GHCNH,
+            )
             diagnostics.m4Evidence(observationCount, emptyMap())
         }
         currentCoroutineContext().ensureActive()
@@ -284,22 +319,81 @@ internal class M4VerificationEvidenceCoordinator(
         fromInclusive: Instant,
         endInclusive: Instant,
     ): StoredVerificationObservationSeries? {
-        val stations = observationStore.readStations(GHCNH_SOURCE_ID)
-            .filter { it.sourceId == GHCNH_SOURCE_ID }
-        val ranked = storedStationRanker.rankStoredStations(
-            target = coordinate,
-            targetElevationMeters = elevationMeters,
-            stations = stations,
+        val wis2 = if (wis2Source == null) emptyList() else readStoredSeries(
+            WIS2_SURFACE_SOURCE_IDS, coordinate, elevationMeters, fromInclusive, endInclusive,
         )
-        ranked.forEach { station ->
-            val series = observationStore.readSince(
-                sourceId = station.sourceId,
-                stationId = station.stationId,
-                fromInclusive = fromInclusive,
-            )?.boundedAt(endInclusive)
-            if (series != null && series.hasUsableEvidence()) return series
+        wis2.firstOrNull { it.isFreshWis2(endInclusive) }?.let { return it }
+        return readStoredSeries(setOf(GHCNH_SOURCE_ID), coordinate, elevationMeters, fromInclusive, endInclusive)
+            .firstOrNull() ?: wis2.firstOrNull()
+    }
+
+    private suspend fun readStoredSeries(
+        sourceIds: Set<String>,
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        fromInclusive: Instant,
+        endInclusive: Instant,
+    ): List<StoredVerificationObservationSeries> {
+        val stations = sourceIds.sorted().flatMap { sourceId ->
+            observationStore.readStations(sourceId).filter { it.sourceId == sourceId }
         }
-        return null
+        val ranked = storedStationRanker.rankStoredStations(coordinate, elevationMeters, stations)
+        return ranked.mapNotNull { station ->
+            currentCoroutineContext().ensureActive()
+            observationStore.readSince(station.sourceId, station.stationId, fromInclusive)
+                ?.boundedAt(endInclusive)?.takeIf { it.hasUsableEvidence() }
+        }
+    }
+
+    private suspend fun refreshWis2(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        startInclusive: Instant,
+        endExclusive: Instant,
+    ): StoredVerificationObservationSeries? {
+        val source = wis2Source ?: return null
+        lastWis2Attempt?.let { (target, elevation, at) ->
+            if (target == coordinate && elevation == elevationMeters &&
+                !endExclusive.isBefore(at) && endExclusive.isBefore(at.plus(M4_RETRY_COOLDOWN))
+            ) return null
+        }
+        lastWis2Attempt = Triple(coordinate, elevationMeters, endExclusive)
+        return try {
+            currentCoroutineContext().ensureActive()
+            diagnostics.m4Stage(M4DiagnosticStage.OBSERVATION_ACQUISITION)
+            val known = readStoredSeries(
+                WIS2_SURFACE_SOURCE_IDS, coordinate, elevationMeters,
+                maxOf(startInclusive, endExclusive.minus(M4_WIS2_FRESH_AGE)), endExclusive,
+            ).associate { series -> series.station to series.surfaceObservations.map { it.observedAt }.toSet() }
+            val result = source.acquire(coordinate, elevationMeters, startInclusive, endExclusive, known)
+            currentCoroutineContext().ensureActive()
+            if (result == null) {
+                diagnostics.m4ObservationIssue(ForecastDiagnosticFailure(
+                    ForecastDiagnosticStage.WIS2_ACQUISITION, ForecastDiagnosticFailureReason.NO_USABLE_OBSERVATIONS,
+                ))
+                null
+            } else {
+                require(result.station.sourceId in WIS2_SURFACE_SOURCE_IDS)
+                if (result.observations.isNotEmpty()) {
+                    diagnostics.m4Stage(M4DiagnosticStage.OBSERVATION_ARCHIVE)
+                    observationStore.archive(result.station, result.observations, emptyList())
+                }
+                observationStore.readSince(result.station.sourceId, result.station.stationId, startInclusive)
+                    ?.boundedAt(endExclusive)?.takeIf { it.hasUsableEvidence() }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: LinkageError) {
+            diagnostics.m4ObservationIssue(ForecastDiagnosticFailure(
+                ForecastDiagnosticStage.WIS2_ACQUISITION, ForecastDiagnosticFailureReason.NATIVE_LINKAGE,
+            ))
+            null
+        } catch (_: Exception) {
+            diagnostics.m4ObservationIssue(ForecastDiagnosticFailure(
+                ForecastDiagnosticStage.WIS2_ACQUISITION, ForecastDiagnosticFailureReason.UNEXPECTED,
+            ))
+            null
+        }
     }
 
     private suspend fun refreshObservations(
@@ -459,6 +553,7 @@ internal class M4ForecastRefreshSource(
 }
 
 internal fun productionM4VerificationEvidenceCoordinator(
+    context: Context,
     historyStore: ForecastVerificationHistoryStore,
     observationStore: VerificationObservationStore,
     diagnostics: ForecastDiagnosticProbe = NoOpForecastDiagnosticProbe,
@@ -469,10 +564,16 @@ internal fun productionM4VerificationEvidenceCoordinator(
     }
     val stationCandidates = GhcnhStationCandidateSource.default(onObservationIssue)
     val observations = GhcnhObservationSource.default(onObservationIssue)
+    val wis2Catalog by lazy { Wis2StationCatalog.bundled() }
+    val wis2 = Wis2SurfaceAcquirer.default(androidWis2SurfaceDecoder(context))
     return M4VerificationEvidenceCoordinator(
         historyStore = historyStore,
         observationStore = observationStore,
         diagnostics = diagnostics,
+        wis2Source = M4FreshObservationSource { coordinate, elevation, start, end, stored ->
+            val coroutine = currentCoroutineContext()
+            wis2.acquire(wis2Catalog, coordinate, elevation, start, end, stored) { coroutine.ensureActive() }
+        },
         exactRunSource = M4ExactRunSource { coordinate, elevation, timeZoneId, runs, capturedAt, alreadyCaptured ->
             exactRuns.acquire(
                 coordinate = coordinate,
@@ -642,3 +743,7 @@ private fun StoredVerificationObservationSeries.latestEvidenceAt(): Instant? =
         surfaceObservations.maxOfOrNull { it.observedAt }?.let(::add)
         precipitationObservations.maxOfOrNull { it.interval.end }?.let(::add)
     }.maxOrNull()
+
+private fun StoredVerificationObservationSeries.isFreshWis2(at: Instant): Boolean =
+    station.sourceId in WIS2_SURFACE_SOURCE_IDS &&
+        latestEvidenceAt()?.let { !it.isBefore(at.minus(M4_WIS2_FRESH_AGE)) && !it.isAfter(at) } == true
