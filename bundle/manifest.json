@@ -5,8 +5,8 @@
   "eccodes_commit": "19e71ddcc8f45862a3909b4dae690c3cc95bbc16",
   "files": {
     "assets/eccodes-definitions.zip": {
-      "bytes": 5885714,
-      "sha256": "600af8a8c746dd541397c54ac13554155f2f9e7b7eea6d06f02afe54f3be2007"
+      "bytes": 15873511,
+      "sha256": "73c25a662575ef9df29c8f6b44c6b77f2d69890be620e50208c1d21b251364c3"
     },
     "jniLibs/arm64-v8a/libaec.so": {
       "bytes": 122016,
@@ -14,11 +14,11 @@
     },
     "jniLibs/arm64-v8a/libeccodes.so": {
       "bytes": 37868248,
-      "sha256": "6c3bdf4e303f8609c38b49221b9a4d92d6644e20bcd0c278229890355a840a29"
+      "sha256": "3b0ef03f8ba2848497221e342c9890e4d21b8a53b5569daba69caf89006783d8"
     },
     "jniLibs/arm64-v8a/libmeteoone_grib_jni.so": {
-      "bytes": 13496,
-      "sha256": "fae7ef3d7a819256748ac4b63b65fd6814b5c8175b6643520449933eff920a85"
+      "bytes": 17320,
+      "sha256": "0a8d2a6ca5c850c285d68a2ffabcffd84f4d27ac74260546cd15e9ba774f4456"
     },
     "jniLibs/arm64-v8a/libsz.so": {
       "bytes": 137648,
