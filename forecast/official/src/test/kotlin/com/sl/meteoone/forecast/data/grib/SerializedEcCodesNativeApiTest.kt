@@ -8,6 +8,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.test.assertFailsWith
+import java.time.Instant
 
 class SerializedEcCodesNativeApiTest {
     @Test
@@ -110,6 +112,64 @@ class SerializedEcCodesNativeApiTest {
             releaseConfigure.countDown()
             executor.shutdownNow()
         }
+    }
+
+
+    @Test
+    fun serializesSynopAgainstGrib() {
+        val gribEntered = CountDownLatch(1)
+        val releaseGrib = CountDownLatch(1)
+        val synopStarted = CountDownLatch(1)
+        val synopEntered = CountDownLatch(1)
+        val decoded = NativeSynopMessage.fromNative(doubleArrayOf(
+            26063.0, 2026.0, 12.0, 15.0, 15.0, 0.0, 59.9667, 30.3,
+            6.0, 268.05, 101380.0, 1.0, 50.0,
+        ))
+        val delegate = object : EcCodesNativeApi {
+            override fun configureDefinitions(definitionsPath: String) = Unit
+            override fun decode(payload: ByteArray, maxMessages: Int, maxTotalValues: Int): Array<NativeGribMessage> {
+                gribEntered.countDown()
+                check(releaseGrib.await(WAIT_SECONDS, TimeUnit.SECONDS))
+                return emptyArray()
+            }
+            override fun decodeSynop(payload: ByteArray): NativeSynopMessage {
+                synopEntered.countDown()
+                return decoded
+            }
+        }
+        val api = SerializedEcCodesNativeApi(delegate)
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val grib = executor.submit { api.decode(byteArrayOf(1), 1, 1) }
+            assertTrue(gribEntered.await(WAIT_SECONDS, TimeUnit.SECONDS))
+            val synop = executor.submit<NativeSynopMessage> {
+                synopStarted.countDown()
+                api.decodeSynop(byteArrayOf(2))
+            }
+            assertTrue(synopStarted.await(WAIT_SECONDS, TimeUnit.SECONDS))
+            assertFalse(synopEntered.await(BLOCKED_PROBE_MILLIS, TimeUnit.MILLISECONDS))
+            releaseGrib.countDown()
+            grib.get(WAIT_SECONDS, TimeUnit.SECONDS)
+            assertEquals(decoded, synop.get(WAIT_SECONDS, TimeUnit.SECONDS))
+        } finally {
+            releaseGrib.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun validatesNativeSynopResultShapeAndIdentity() {
+        val raw = doubleArrayOf(1234.0, 2026.0, 12.0, 15.0, 15.0, 0.0,
+            59.0, 30.0, Double.NaN, 268.05, 101380.0, 0.0, Double.NaN)
+        val decoded = NativeSynopMessage.fromNative(raw)
+        assertEquals("01234", decoded.wmoId)
+        assertEquals(Instant.parse("2026-12-15T15:00:00Z"), decoded.observedAt)
+        assertEquals(null, decoded.elevationMeters)
+        assertEquals(null, decoded.windDirectionDegrees)
+        assertFailsWith<IllegalArgumentException> { NativeSynopMessage.fromNative(raw.copyOf(12)) }
+        assertFailsWith<IllegalArgumentException> { NativeSynopMessage.fromNative(raw.copyOf().apply { this[0] = 1234.5 }) }
+        assertFailsWith<IllegalArgumentException> { NativeSynopMessage.fromNative(raw.copyOf().apply { this[6] = 91.0 }) }
+        assertFailsWith<IllegalArgumentException> { NativeSynopMessage.fromNative(raw.copyOf().apply { this[9] = Double.POSITIVE_INFINITY }) }
     }
 
     private companion object {
