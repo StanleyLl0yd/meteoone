@@ -1,8 +1,6 @@
 package com.sl.meteoone.forecast.data.grib
 
 import android.content.Context
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
@@ -10,8 +8,8 @@ import java.util.zip.ZipInputStream
 
 private const val DEFINITIONS_ASSET = "eccodes-definitions.zip"
 private const val DEFINITIONS_SHA256 = "600af8a8c746dd541397c54ac13554155f2f9e7b7eea6d06f02afe54f3be2007"
-private const val MAX_DEFINITIONS_ARCHIVE_BYTES = 8 * 1024 * 1024
-private const val MAX_DEFINITION_FILES = 20_000
+private const val MAX_DEFINITIONS_ARCHIVE_BYTES = 16 * 1024 * 1024
+private const val MAX_DEFINITION_FILES = 32_000
 private const val MAX_DEFINITION_FILE_BYTES = 16 * 1024 * 1024
 private const val MAX_DEFINITION_TOTAL_BYTES = 128 * 1024 * 1024
 private const val MAX_DEFINITION_PATH_LENGTH = 512
@@ -70,17 +68,25 @@ internal object EcCodesDefinitionsArchive {
         }
         require(destination.isDirectory) { "Definitions destination must already exist" }
 
-        val archive = input.readBounded(MAX_DEFINITIONS_ARCHIVE_BYTES)
-        require(archive.sha256() == expectedSha256) {
-            "Packaged ecCodes definitions digest does not match the verified native bundle"
+        val archive = File.createTempFile("meteoone-definitions-", ".zip", destination.canonicalFile.parentFile)
+        try {
+            val actualSha256 = stageBounded(input, archive)
+            require(actualSha256 == expectedSha256) {
+                "Packaged ecCodes definitions digest does not match the verified native bundle"
+            }
+            extractVerified(archive, destination)
+        } finally {
+            archive.delete()
         }
+    }
 
+    private fun extractVerified(archive: File, destination: File) {
         val destinationPath = destination.canonicalFile.toPath()
         var fileCount = 0
         var totalBytes = 0L
         val names = HashSet<String>()
 
-        ZipInputStream(ByteArrayInputStream(archive)).use { zip ->
+        ZipInputStream(archive.inputStream().buffered()).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
                 val name = entry.name
@@ -142,26 +148,26 @@ internal object EcCodesDefinitionsArchive {
         require(fileCount > 0) { "ecCodes definitions ZIP contains no files" }
     }
 
-    private fun InputStream.readBounded(maxBytes: Int): ByteArray {
-        val output = ByteArrayOutputStream(minOf(maxBytes, DEFAULT_BUFFER_SIZE))
+    private fun stageBounded(input: InputStream, archive: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
         var total = 0
-        while (true) {
-            val read = read(buffer)
-            if (read < 0) break
-            if (read == 0) continue
-            require(read <= maxBytes - total) {
-                "ecCodes definitions ZIP exceeds the packaged archive limit"
+        archive.outputStream().buffered().use { output ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (read == 0) continue
+                require(read <= MAX_DEFINITIONS_ARCHIVE_BYTES - total) {
+                    "ecCodes definitions ZIP exceeds the packaged archive limit"
+                }
+                output.write(buffer, 0, read)
+                digest.update(buffer, 0, read)
+                total += read
             }
-            output.write(buffer, 0, read)
-            total += read
         }
         require(total > 0) { "ecCodes definitions ZIP must not be empty" }
-        return output.toByteArray()
+        return digest.digest().toHex()
     }
-
-    private fun ByteArray.sha256(): String =
-        MessageDigest.getInstance("SHA-256").digest(this).toHex()
 
     private fun ByteArray.toHex(): String = joinToString(separator = "") { byte ->
         "%02x".format(byte.toInt() and 0xff)
