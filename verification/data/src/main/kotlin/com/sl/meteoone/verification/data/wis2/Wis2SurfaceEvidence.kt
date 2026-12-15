@@ -5,6 +5,8 @@ import com.sl.meteoone.core.network.DefaultBoundedHttpsTransport
 import com.sl.meteoone.verification.data.ghcnh.GhcnhStationCandidateRanker
 import com.sl.meteoone.verification.domain.ObservationStation
 import com.sl.meteoone.verification.domain.SurfaceObservation
+import java.security.MessageDigest
+import java.io.ByteArrayOutputStream
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
@@ -24,6 +26,31 @@ internal data class Wis2CatalogEntry(
 
 class Wis2StationCatalog private constructor(internal val entries: List<Wis2CatalogEntry>) {
     companion object {
+        private const val BUNDLED_SHA256 = "94f52b4c97c57d7869a817113d1e91948c491bd0ddc33c492938b3f35c6f31d6"
+
+        fun bundled(): Wis2StationCatalog {
+            val stream = requireNotNull(Wis2StationCatalog::class.java.getResourceAsStream("/wis2/stations.tsv"))
+            val bytes = stream.use { input ->
+                val output = ByteArrayOutputStream()
+                val buffer = ByteArray(4096)
+                var total = 0
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (count == 0) continue
+                    require(count <= MAX_CATALOG_CHARS - total)
+                    output.write(buffer, 0, count)
+                    total += count
+                }
+                output.toByteArray()
+            }
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") {
+                "%02x".format(it.toInt() and 0xff)
+            }
+            require(digest == BUNDLED_SHA256)
+            return parse(bytes.decodeToString(throwOnInvalidSequence = true))
+        }
+
         fun parse(tsv: String): Wis2StationCatalog {
             require(tsv.length <= MAX_CATALOG_CHARS)
             val lines = tsv.lineSequence().map { it.removeSuffix("\r") }.iterator()

@@ -92,6 +92,7 @@ PY
 corpus_zip="$RUNNER_TEMP/meteoone-grib-production-corpus.zip"
 gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$CORPUS_ARTIFACT_ID/zip" > "$corpus_zip"
 test -s "$corpus_zip"
+printf '%s  %s\n' "${CORPUS_ARTIFACT_DIGEST#sha256:}" "$corpus_zip" | sha256sum -c -
 unpacked="$RUNNER_TEMP/meteoone-grib-production-corpus"
 prepared="$RUNNER_TEMP/meteoone-grib-production-prepared"
 rm -rf "$unpacked" "$prepared"

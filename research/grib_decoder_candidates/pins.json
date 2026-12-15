@@ -1,14 +1,16 @@
 {
   "schema_version": 1,
   "corpus": {
-    "workflow_run_id": 34577654571,
-    "artifact_id": 10190349074,
-    "artifact_name": "meteoone-m1-grib-capability-34577654571",
-    "artifact_digest": "sha256:5556b372bbf5f6b79ed3299597c2a92ae7ac6a0519b3916008972fcfc53fa5c7",
-    "source_head_sha": "cc19d5d8fafa64c32a652fc0360ff56ddcfe967d",
-    "model_run": "2026-09-10T18:00:00Z",
+    "workflow_run_id": 49152548880,
+    "artifact_id": 16691838095,
+    "artifact_name": "meteoone-grib-corpus-v1-49152548880",
+    "artifact_digest": "sha256:0a405123502e798eddfe22640c0f510b3256fc5b213bee3d68ab439342847783",
+    "source_head_sha": "6ba6deb4cc27b07bd22d7fda6985dec34fbb6b66",
+    "model_run": "2026-12-13T06:00:00Z",
     "forecast_hour": 6,
-    "ecmwf_index_sha256": "2514ac28a8d00a725262dca79dc5db3ab6185a9ed1a273a6b147d0c1dd01e368"
+    "ecmwf_index_sha256": "7f63c98b49a49587752d1ce4509e35972e08d50e1358b2f8cf465c123b6b9763",
+    "dwd_transport": "raw_grib2",
+    "expires_at": "2027-03-13T19:20:23Z"
   },
   "candidates": {
     "eccodes": {
@@ -52,5 +54,19 @@
     "android_ndk": {
       "version": "28.2.13676358"
     }
-  }
+  },
+  "historical_corpora": [
+    {
+      "workflow_run_id": 34577654571,
+      "artifact_id": 10190349074,
+      "artifact_name": "meteoone-m1-grib-capability-34577654571",
+      "artifact_digest": "sha256:5556b372bbf5f6b79ed3299597c2a92ae7ac6a0519b3916008972fcfc53fa5c7",
+      "source_head_sha": "cc19d5d8fafa64c32a652fc0360ff56ddcfe967d",
+      "model_run": "2026-09-10T18:00:00Z",
+      "forecast_hour": 6,
+      "ecmwf_index_sha256": "2514ac28a8d00a725262dca79dc5db3ab6185a9ed1a273a6b147d0c1dd01e368",
+      "dwd_transport": "bzip2",
+      "status": "historical_artifact_expired"
+    }
+  ]
 }

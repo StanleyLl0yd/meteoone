@@ -28,6 +28,16 @@ class Wis2SurfaceEvidenceTest {
         268.05, 101380.0, 1.0, 50.0)
 
     @Test
+    fun bundledCatalogRetainsAllVerifiedStationRows() {
+        val entries = Wis2StationCatalog.bundled().entries
+        assertEquals(962, entries.size)
+        assertEquals(860, entries.count { it.ref.centre == Wis2SynopCentre.ROSHYDROMET })
+        assertEquals(28, entries.count { it.ref.centre == Wis2SynopCentre.BELGIDROMET })
+        assertEquals(74, entries.count { it.ref.centre == Wis2SynopCentre.IRIMO })
+        assertTrue(entries.any { it.ref.centre == Wis2SynopCentre.ROSHYDROMET && it.ref.wmoId == "26063" })
+    }
+
+    @Test
     fun catalogUsesStrictPublicIdentityAndGeometry() {
         assertEquals("wmo-wis2-synop:ru-roshydromet", entry.station.sourceId)
         assertEquals("0-20000-0-26063", entry.station.stationId)

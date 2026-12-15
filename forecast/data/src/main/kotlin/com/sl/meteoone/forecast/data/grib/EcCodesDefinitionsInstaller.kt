@@ -7,7 +7,7 @@ import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 
 private const val DEFINITIONS_ASSET = "eccodes-definitions.zip"
-private const val DEFINITIONS_SHA256 = "600af8a8c746dd541397c54ac13554155f2f9e7b7eea6d06f02afe54f3be2007"
+private const val DEFINITIONS_SHA256 = "73c25a662575ef9df29c8f6b44c6b77f2d69890be620e50208c1d21b251364c3"
 private const val MAX_DEFINITIONS_ARCHIVE_BYTES = 16 * 1024 * 1024
 private const val MAX_DEFINITION_FILES = 32_000
 private const val MAX_DEFINITION_FILE_BYTES = 16 * 1024 * 1024
