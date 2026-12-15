@@ -42,7 +42,9 @@ import com.sl.meteoone.verification.data.wis2.WIS2_SURFACE_SOURCE_IDS
 import com.sl.meteoone.verification.data.wis2.Wis2StationCatalog
 import com.sl.meteoone.verification.data.wis2.Wis2SurfaceAcquirer
 import com.sl.meteoone.verification.data.wis2.Wis2SurfaceSeries
-import com.sl.meteoone.forecast.data.grib.androidWis2SurfaceDecoder
+import com.sl.meteoone.forecast.data.grib.androidSynopDecoder
+import com.sl.meteoone.verification.data.wis2.Wis2SurfaceDecoder
+import com.sl.meteoone.verification.data.wis2.Wis2DecodedSurface
 import com.sl.meteoone.forecast.domain.ForecastObservationSource
 import java.io.IOException
 import java.time.Duration
@@ -571,7 +573,16 @@ internal fun productionM4VerificationEvidenceCoordinator(
     val stationCandidates = GhcnhStationCandidateSource.default(onObservationIssue)
     val observations = GhcnhObservationSource.default(onObservationIssue)
     val wis2Catalog by lazy { Wis2StationCatalog.bundled() }
-    val wis2 = Wis2SurfaceAcquirer.default(androidWis2SurfaceDecoder(context))
+    val decodeSynop = androidSynopDecoder(context)
+    val wis2 = Wis2SurfaceAcquirer.default(Wis2SurfaceDecoder { payload ->
+        decodeSynop(payload)?.let { report ->
+            Wis2DecodedSurface(
+                report.wmoId, report.observedAt, report.latitude, report.longitude,
+                report.elevationMeters, report.temperatureKelvin, report.seaLevelPressurePa,
+                report.windSpeedMps, report.windDirectionDegrees,
+            )
+        }
+    })
     return M4VerificationEvidenceCoordinator(
         historyStore = historyStore,
         observationStore = observationStore,

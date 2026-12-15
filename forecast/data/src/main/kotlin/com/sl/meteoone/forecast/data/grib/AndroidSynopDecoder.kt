@@ -1,23 +1,35 @@
 package com.sl.meteoone.forecast.data.grib
 
 import android.content.Context
-import com.sl.meteoone.verification.data.wis2.Wis2DecodedSurface
-import com.sl.meteoone.verification.data.wis2.Wis2SurfaceDecoder
 import java.time.DateTimeException
+import java.time.Instant
 
-fun androidWis2SurfaceDecoder(context: Context): Wis2SurfaceDecoder {
+/** Native surface report; independent of any observation transport or persistence. */
+data class DecodedSynopSurface(
+    val wmoId: String,
+    val observedAt: Instant,
+    val latitude: Double,
+    val longitude: Double,
+    val elevationMeters: Double?,
+    val temperatureKelvin: Double?,
+    val seaLevelPressurePa: Double?,
+    val windSpeedMps: Double?,
+    val windDirectionDegrees: Double?,
+)
+
+fun androidSynopDecoder(context: Context): (ByteArray) -> DecodedSynopSurface? {
     val session = AndroidEcCodesNativeSession(context.applicationContext)
-    return Wis2SurfaceDecoder { payload ->
+    return { payload ->
         try {
             val decoded = session.decodeSynop(payload)
-            Wis2DecodedSurface(
+            DecodedSynopSurface(
                 wmoId = decoded.wmoId,
                 observedAt = decoded.observedAt,
                 latitude = decoded.latitude,
                 longitude = decoded.longitude,
                 elevationMeters = decoded.elevationMeters,
                 temperatureKelvin = decoded.temperatureKelvin,
-                pressureSeaLevelPa = decoded.seaLevelPressurePa,
+                seaLevelPressurePa = decoded.seaLevelPressurePa,
                 windSpeedMps = decoded.windSpeedMps,
                 windDirectionDegrees = decoded.windDirectionDegrees,
             )

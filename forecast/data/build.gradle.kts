@@ -43,7 +43,6 @@ dependencies {
     implementation(project(":forecast:official"))
     implementation(project(":forecast:verification-weighting"))
     api(project(":verification:domain"))
-    implementation(project(":verification:data"))
     implementation(project(":core:network"))
     implementation(libs.kotlinx.coroutines.core)
 
