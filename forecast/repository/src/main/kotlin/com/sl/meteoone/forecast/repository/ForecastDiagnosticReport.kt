@@ -45,6 +45,13 @@ data class ForecastM4RunResults(
     val skipped: Int = 0,
 )
 
+data class ForecastM4DeliveredRunResults(
+    val inserted: Int = 0,
+    val retained: Int = 0,
+    val ineligible: Int = 0,
+    val failed: Boolean = false,
+)
+
 data class ForecastDiagnosticReport(
     val capturedAt: Instant,
     val refreshOutcome: ForecastRefreshResult,
@@ -62,6 +69,7 @@ data class ForecastDiagnosticReport(
     val m4FailureKind: M4DiagnosticFailureKind? = null,
     val wis2Observations: Int = 0,
     val selectedObservationSource: ForecastObservationSource? = null,
+    val m4DeliveredRunResults: ForecastM4DeliveredRunResults? = null,
 ) {
     /** Strict field allowlist: no coordinates, station IDs, paths, URLs or network exceptions. */
     fun sanitizedText(version: String, abi: String): String = buildString {
@@ -93,6 +101,12 @@ data class ForecastDiagnosticReport(
             appendLine("M4 exact run results: acquired=${it.acquired} failed=${it.failed} retained=${it.retained} skipped=${it.skipped}")
         }
         appendLine("M4 stored runs: $storedRuns")
+        m4DeliveredRunResults?.let {
+            appendLine(
+                "M4 delivered run results: inserted=${it.inserted} retained=${it.retained} " +
+                    "ineligible=${it.ineligible} failed=${it.failed}",
+            )
+        }
         appendLine("M4 GHCNh observations: $ghcnhObservations")
         appendLine("M4 WIS2 observations: $wis2Observations")
         appendLine("M4 observation source: ${selectedObservationSource?.name ?: "NONE"}")
@@ -144,6 +158,7 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     private var m4CurrentStage: M4DiagnosticStage? = null
     private var failureKind: M4DiagnosticFailureKind? = null
     private var runResults: ForecastM4RunResults? = null
+    private var deliveredRunResults: ForecastM4DeliveredRunResults? = null
     private val timingsMillis = mutableMapOf<ForecastDiagnosticTiming, Long>()
 
     @Synchronized
@@ -192,6 +207,7 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
             observationIssues = observationIssueCounts.toMap(),
             timingsMillis = timingsMillis.toMap(),
             m4RunResults = runResults,
+            m4DeliveredRunResults = deliveredRunResults,
             m4FailureStage = m4CurrentStage.takeIf { preparationFailed },
             m4FailureKind = failureKind,
         )
@@ -270,6 +286,16 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     }
 
     @Synchronized
+    fun m4DeliveredRunResults(result: ForecastM4DeliveredRunResults) {
+        if (!active) return
+        deliveredRunResults = result.copy(
+            inserted = result.inserted.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
+            retained = result.retained.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
+            ineligible = result.ineligible.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
+        )
+    }
+
+    @Synchronized
     override fun m4Failure(kind: M4DiagnosticFailureKind) {
         if (active && !preparationFailed) {
             preparationFailed = true
@@ -299,6 +325,7 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
         m4CurrentStage = null
         failureKind = null
         runResults = null
+        deliveredRunResults = null
         timingsMillis.clear()
     }
 }

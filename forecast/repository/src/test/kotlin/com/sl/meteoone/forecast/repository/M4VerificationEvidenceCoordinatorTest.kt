@@ -126,7 +126,8 @@ class M4VerificationEvidenceCoordinatorTest {
         val run = storedRun(ModelFamily.NOAA_GFS, evaluatedAt.minus(Duration.ofDays(1)))
         val futureCapture = storedRun(ModelFamily.DWD_ICON, evaluatedAt.minus(Duration.ofDays(1)))
             .copy(firstCapturedAt = evaluatedAt.plusSeconds(1))
-        val history = FakeHistoryStore(listOf(run, futureCapture))
+        val delivered = run.copy(provider = ForecastProvider.NOAA_NOMADS)
+        val history = FakeHistoryStore(listOf(run, futureCapture, delivered))
         val observations = FakeObservationStore(listOf(
             StoredVerificationObservationSeries(
                 station, listOf(surface(station, evaluatedAt.minusSeconds(60))), emptyList(),

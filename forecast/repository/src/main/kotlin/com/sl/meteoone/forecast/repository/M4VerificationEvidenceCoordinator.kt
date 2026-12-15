@@ -144,7 +144,7 @@ internal class M4VerificationEvidenceCoordinator(
         val observations = readBestStoredSeries(coordinate, elevationMeters, from, evaluatedAt)
             ?: return emptyList()
         return historyStore.readSince(coordinate, from)
-            .filter { !it.firstCapturedAt.isAfter(evaluatedAt) }
+            .filter { it.provider == ForecastProvider.OPEN_METEO && !it.firstCapturedAt.isAfter(evaluatedAt) }
             .flatMap {
                 currentCoroutineContext().ensureActive()
                 sampleProducer.produce(it, observations)
@@ -288,7 +288,7 @@ internal class M4VerificationEvidenceCoordinator(
         }
         currentCoroutineContext().ensureActive()
         diagnostics.m4Stage(M4DiagnosticStage.SAMPLE_MATCHING)
-        val samples = history.flatMap { run ->
+        val samples = history.filter { it.provider == ForecastProvider.OPEN_METEO }.flatMap { run ->
             currentCoroutineContext().ensureActive()
             sampleProducer.produce(
                 forecast = run,
@@ -696,6 +696,7 @@ private fun planRunsToAcquire(
     lastAttempts: Map<Instant, Instant>,
 ): List<Instant> {
     val completeRuns = history
+        .filter { it.provider == ForecastProvider.OPEN_METEO }
         .groupBy(StoredVerificationForecastRun::modelRun)
         .filterValues { runs ->
             runs.map(StoredVerificationForecastRun::modelFamily).toSet()
