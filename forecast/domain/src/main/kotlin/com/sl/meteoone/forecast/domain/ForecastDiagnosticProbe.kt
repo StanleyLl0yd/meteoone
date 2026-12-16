@@ -20,9 +20,12 @@ interface ForecastDiagnosticProbe {
     ) {}
     fun m4RunAcquisition(attempted: Boolean) {}
     fun m4StoredRuns(count: Int) {}
+    fun m4ObservationSource(source: ForecastObservationSource?) {}
     fun m4Evidence(observationCount: Int, samples: Map<ForecastWeightParameter, Int>) {}
     fun m4Stage(stage: M4DiagnosticStage) {}
     fun m4RunResults(acquired: Int, failed: Int, retained: Int, skipped: Int = 0) {}
+    fun m4IndividualRunResults(acquired: Int, failed: Int, inserted: Int) {}
+    fun m4PublicationHints(count: Int) {}
     fun m4Failure(kind: M4DiagnosticFailureKind = M4DiagnosticFailureKind.UNEXPECTED) {}
     fun refreshTiming(stage: ForecastDiagnosticTiming, elapsedMillis: Long) {}
 }
@@ -92,6 +95,7 @@ enum class ForecastDiagnosticStage {
     GHCNH_YEAR_DOWNLOAD,
     GHCNH_YEAR_PARSE,
     GHCNH_NORMALIZATION,
+    WIS2_ACQUISITION,
 }
 
 enum class ForecastDiagnosticFailureReason {
@@ -115,6 +119,8 @@ enum class ForecastDiagnosticFailureReason {
 }
 
 enum class ForecastObservationEndpoint { NCEI, NODD }
+
+enum class ForecastObservationSource { GHCNH, WIS2 }
 
 data class ForecastDiagnosticFailure(
     val stage: ForecastDiagnosticStage,

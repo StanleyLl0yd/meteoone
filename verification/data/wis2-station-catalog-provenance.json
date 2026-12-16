@@ -1,0 +1,11 @@
+{
+  "artifact_id": 16912091981,
+  "artifact_sha256": "8702ac19b7df183a50399adb41941356af2aaa5a85b0a8fcac41216da1a90aa2",
+  "captured_at": "2026-12-15T17:49:48.768075+00:00",
+  "catalog_sha256": "94f52b4c97c57d7869a817113d1e91948c491bd0ddc33c492938b3f35c6f31d6",
+  "records": 962,
+  "run_id": 49607098676,
+  "schema_version": 1,
+  "source": "https://wis2globalcache.s3.us-east-1.amazonaws.com",
+  "source_sha": "e941673f591f598235ecc8962554f578c30c6410"
+}

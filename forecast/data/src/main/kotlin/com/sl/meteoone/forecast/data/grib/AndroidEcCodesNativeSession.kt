@@ -21,6 +21,11 @@ internal class AndroidEcCodesNativeSession(
         return nativeApi.decode(payload, maxMessages, maxTotalValues)
     }
 
+    fun decodeSynop(payload: ByteArray): NativeSynopMessage {
+        ensureConfigured()
+        return nativeApi.decodeSynop(payload)
+    }
+
     private fun ensureConfigured() {
         if (configured) return
         synchronized(configureLock) {

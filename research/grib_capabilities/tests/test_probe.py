@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import bz2
 import io
+import hashlib
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from research.grib_capabilities.grib2 import Grib2MessageInfo
 from research.grib_capabilities.probe import (
+    DWD_FIELDS,
     ECMWF_FIELDS,
+    MAX_DWD_RESPONSE_BYTES,
     NOAA_MAX_MESSAGES,
     DownloadedSample,
     _decompress_bzip2_bounded,
@@ -19,7 +24,10 @@ from research.grib_capabilities.probe import (
     _validate_content_range,
     _validate_ecmwf_entry,
     _validate_source_url,
+    probe_dwd,
 )
+
+from research.grib_capabilities.tests.test_grib2 import grib2_message
 
 
 class _FakeResponse:
@@ -56,6 +64,40 @@ class ProbeHelpersTest(unittest.TestCase):
             _decompress_bzip2_bounded(compressed, max_bytes=len(original) - 1)
         with self.assertRaises(RuntimeError):
             _decompress_bzip2_bounded(compressed + b"trailing", max_bytes=1024)
+
+    def test_dwd_v1_preserves_raw_or_bzip2_transport_bytes(self) -> None:
+        raw = grib2_message(grid_template=101)
+        run = _parse_run("2026-12-13T06:00Z")
+        for payload, suffix in ((raw, ".grib2"), (bz2.compress(raw), ".grib2.bz2")):
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as directory:
+                def fake_fetch(url, *, max_bytes, require_status):
+                    self.assertEqual(max_bytes, MAX_DWD_RESPONSE_BYTES)
+                    self.assertEqual(require_status, 200)
+                    return payload, 200, url
+
+                with patch("research.grib_capabilities.probe._fetch_bounded", side_effect=fake_fetch) as fetch:
+                    samples = probe_dwd(run, 6, Path(directory))
+                expected = [
+                    f"https://opendata.dwd.de/weather/nwp/v1/m/icon/p/{token}/r/"
+                    "2026-12-13T06%3A00/s/PT006H00M.grib2"
+                    for _, token in DWD_FIELDS.values()
+                ]
+                self.assertEqual([call.args[0] for call in fetch.call_args_list], expected)
+                self.assertEqual(len(samples), len(DWD_FIELDS))
+                for sample in samples:
+                    self.assertEqual(sample.raw_sha256, hashlib.sha256(raw).hexdigest())
+                    self.assertEqual(sample.raw_size, len(raw))
+                    self.assertEqual(sample.compressed_size, len(payload) if suffix.endswith(".bz2") else None)
+                    self.assertEqual(sample.compressed_sha256, hashlib.sha256(payload).hexdigest() if suffix.endswith(".bz2") else None)
+                    self.assertEqual((Path(directory) / "dwd" / (sample.field + suffix)).read_bytes(), payload)
+
+    def test_dwd_v1_rejects_non_grib_and_invalid_bzip2(self) -> None:
+        for payload in (b"<html>not GRIB</html>", bz2.compress(grib2_message()) + b"trailing"):
+            with self.subTest(payload=payload[:4]), tempfile.TemporaryDirectory() as directory:
+                with patch("research.grib_capabilities.probe._fetch_bounded", return_value=(payload, 200, "https://opendata.dwd.de/x")):
+                    with self.assertRaises((ValueError, RuntimeError)):
+                        probe_dwd(_parse_run("2026-12-13T06:00Z"), 6, Path(directory))
+                self.assertEqual(list(Path(directory).rglob("*")), [])
 
     def test_run_parser_requires_exact_operational_utc_cycle(self) -> None:
         parsed = _parse_run("2026-09-10T06:00Z")

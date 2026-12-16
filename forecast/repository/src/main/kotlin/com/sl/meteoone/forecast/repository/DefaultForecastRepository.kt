@@ -41,8 +41,10 @@ internal fun createAndroidForecastRepository(context: Context): ForecastReposito
         verificationSamples = sampleSource,
         diagnostics = diagnostics,
     )
+    val historyStore = ForecastSnapshotDatabase.openVerificationHistory(appContext)
     val coordinator = productionM4VerificationEvidenceCoordinator(
-        historyStore = ForecastSnapshotDatabase.openVerificationHistory(appContext),
+        context = appContext,
+        historyStore = historyStore,
         observationStore = ForecastSnapshotDatabase.openVerificationObservations(appContext),
         diagnostics = diagnostics,
     )
@@ -57,6 +59,7 @@ internal fun createAndroidForecastRepository(context: Context): ForecastReposito
             diagnostics = diagnostics,
         ),
         diagnosticRecorder = diagnostics,
+        deliveredRunArchive = M4DeliveredRunArchive(historyStore),
         foregroundSource = M4ForecastRefreshSource(
             coordinator = M4VerificationEvidenceSource { coordinate, elevation, _, at ->
                 coordinator.prepareStoredSamples(coordinate, elevation, at)
@@ -205,6 +208,7 @@ internal class DefaultForecastRepository(
     private val foregroundSource: ForecastRefreshSource? = null,
     private val maintenance: M4VerificationMaintenance? = null,
     private val busyForegroundSource: ForecastRefreshSource? = null,
+    private val deliveredRunArchive: M4DeliveredRunArchive? = null,
 ) : ForecastRepository {
     private val freshnessRevision = MutableStateFlow(0L)
 
@@ -371,6 +375,10 @@ internal class DefaultForecastRepository(
                     },
                 )
                 if (measuring) timings[ForegroundRefreshStage.CACHE_WRITE] = elapsedMillis(writeStarted)
+                deliveredRunArchive?.let { archive ->
+                    val capture = archive.capture(coordinate, result.sourceForecasts, clock.instant())
+                    diagnosticRecorder?.m4DeliveredRunResults(capture)
+                }
                 ForecastRefreshReceipt(
                     outcome = if (result.degraded) {
                         ForecastRefreshResult.UpdatedWithDegradation
