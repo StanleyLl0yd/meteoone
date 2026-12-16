@@ -63,7 +63,7 @@ class M4VerificationEvidenceCoordinatorTest {
     @Test
     fun freshWis2IsAcquiredDespiteFreshGhcnhAndUsedOnlyAfterLocalArchive() = runBlocking {
         val wis2Station = station.copy(sourceId = "wmo-wis2-synop:ru-roshydromet", stationId = "0-20000-0-26063")
-        val run = storedRun(ModelFamily.NOAA_GFS, evaluatedAt.minus(Duration.ofDays(1)))
+        val run = storedRun(ModelFamily.NOAA_GFS, evaluatedAt.minus(Duration.ofHours(36)))
         val history = FakeHistoryStore(listOf(run))
         val observations = FakeObservationStore(listOf(
             StoredVerificationObservationSeries(station, listOf(surface(station, evaluatedAt.minusSeconds(60))), emptyList()),
@@ -100,7 +100,7 @@ class M4VerificationEvidenceCoordinatorTest {
 
     @Test
     fun unavailableWis2KeepsGhcnhEvidenceAndDoesNotCombineSources() = runBlocking {
-        val run = storedRun(ModelFamily.NOAA_GFS, evaluatedAt.minus(Duration.ofDays(1)))
+        val run = storedRun(ModelFamily.NOAA_GFS, evaluatedAt.minus(Duration.ofHours(36)))
         val wis2Station = station.copy(sourceId = "wmo-wis2-synop:ru-roshydromet", stationId = "0-20000-0-26063")
         val observations = FakeObservationStore(listOf(
             StoredVerificationObservationSeries(station, listOf(surface(station, evaluatedAt.minusSeconds(60))), emptyList()),
@@ -123,10 +123,12 @@ class M4VerificationEvidenceCoordinatorTest {
 
     @Test
     fun foregroundEvidenceUsesOnlyCommittedLocalPastRunsAndNeverAcquires() = runBlocking {
-        val run = storedRun(ModelFamily.NOAA_GFS, evaluatedAt.minus(Duration.ofDays(1)))
-        val futureCapture = storedRun(ModelFamily.DWD_ICON, evaluatedAt.minus(Duration.ofDays(1)))
+        val run = storedRun(ModelFamily.NOAA_GFS, evaluatedAt.minus(Duration.ofHours(36)))
+        val futureCapture = storedRun(ModelFamily.DWD_ICON, evaluatedAt.minus(Duration.ofHours(36)))
             .copy(firstCapturedAt = evaluatedAt.plusSeconds(1))
-        val history = FakeHistoryStore(listOf(run, futureCapture))
+        val delivered = run.copy(provider = ForecastProvider.NOAA_NOMADS)
+        val offCycle = storedRun(ModelFamily.NOAA_GFS, evaluatedAt.minus(Duration.ofDays(1)))
+        val history = FakeHistoryStore(listOf(run, futureCapture, delivered, offCycle))
         val observations = FakeObservationStore(listOf(
             StoredVerificationObservationSeries(
                 station, listOf(surface(station, evaluatedAt.minusSeconds(60))), emptyList(),
@@ -227,6 +229,125 @@ class M4VerificationEvidenceCoordinatorTest {
             coordinator.prepareStoredSamples(coordinate, 12, evaluatedAt.plusSeconds(60))
         }
         assertEquals(6, producer.producedForecasts.size)
+    }
+
+    @Test
+    fun metadataAllowsEarlyDailyCaptureWithoutDuplicateOrFutureWeightEvidence() = runBlocking {
+        val run = Instant.parse("2026-09-21T00:00:00Z")
+        val at = run.plus(Duration.ofHours(5))
+        val history = FakeHistoryStore()
+        val observations = FakeObservationStore(listOf(
+            StoredVerificationObservationSeries(
+                station, listOf(surface(station, at.minusSeconds(60))), emptyList(),
+            ),
+        ))
+        val producer = RecordingSampleProducer()
+        val requested = mutableListOf<ExactRunSourceIdentity>()
+        val daily = mutableListOf<Instant>()
+        var metadataCalls = 0
+        val recorder = RefreshDiagnosticRecorder()
+        val coordinator = M4VerificationEvidenceCoordinator(
+            historyStore = history,
+            observationStore = observations,
+            exactRunSource = M4ExactRunSource { _, _, _, runs, _, _ ->
+                daily += runs
+                ExactRunAcquisitionResult(emptyList(), emptyList())
+            },
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> error("Stored station sufficient") },
+            observationSource = M4ObservationSource { _, _, _ -> error("Stored observations fresh") },
+            sampleProducer = producer,
+            diagnostics = recorder,
+            publicationHintSource = M4PublicationHintSource {
+                metadataCalls++
+                mapOf(ModelFamily.DWD_ICON to run)
+            },
+            individualRunSource = M4IndividualRunSource { _, _, _, identities, capturedAt ->
+                requested += identities
+                ExactRunAcquisitionResult(
+                    identities.map { sourceForecast(it.modelFamily, it.modelRun, capturedAt.plusSeconds(1)) },
+                    emptyList(),
+                )
+            },
+        )
+        recorder.start()
+        coordinator.prepareSamples(coordinate, 12, "Europe/Moscow", at)
+        val report = recorder.finish(ForecastRefreshResult.Updated, at.plusSeconds(2))
+        val identity = ExactRunSourceIdentity(ForecastProvider.OPEN_METEO, ModelFamily.DWD_ICON, run)
+        assertEquals(listOf(identity), requested)
+        assertTrue(run !in daily)
+        assertEquals(1, report.m4PublicationHints)
+        assertEquals(ForecastM4IndividualRunResults(1, 0, 1), report.m4IndividualRunResults)
+        assertEquals(emptyList(), producer.producedForecasts)
+        coordinator.prepareStoredSamples(coordinate, 12, at.plusSeconds(2))
+        assertEquals(listOf(run), producer.producedForecasts.map { it.modelRun })
+
+        coordinator.catchUp(coordinate, 12, "Europe/Moscow", at.plusSeconds(60))
+        assertEquals(1, metadataCalls)
+        assertEquals(1, requested.count { it == identity })
+    }
+
+    @Test
+    fun observedFamiliesScheduleDifferentCyclesWithinSharedBudgetAndKeepWeightEvidenceSeparate() = runBlocking {
+        val gfsRun = evaluatedAt.minus(Duration.ofHours(6))
+        val ifsRun = evaluatedAt.minus(Duration.ofHours(18))
+        val iconRun = evaluatedAt.minus(Duration.ofHours(24))
+        val direct = listOf(
+            storedRun(ModelFamily.NOAA_GFS, gfsRun).copy(provider = ForecastProvider.NOAA_NOMADS),
+            storedRun(ModelFamily.ECMWF_IFS, ifsRun).copy(provider = ForecastProvider.ECMWF_OPEN_DATA),
+            storedRun(ModelFamily.DWD_ICON, iconRun).copy(provider = ForecastProvider.DWD_OPEN_DATA),
+        ).map { it.copy(firstCapturedAt = evaluatedAt.minusSeconds(1)) }
+        val history = FakeHistoryStore(direct)
+        val observations = FakeObservationStore(listOf(
+            StoredVerificationObservationSeries(
+                station, listOf(surface(station, evaluatedAt.minusSeconds(60))), emptyList(),
+            ),
+        ))
+        val producer = RecordingSampleProducer()
+        val recorder = RefreshDiagnosticRecorder()
+        val dailyRequests = mutableListOf<List<Instant>>()
+        val individualRequests = mutableListOf<List<ExactRunSourceIdentity>>()
+        val coordinator = M4VerificationEvidenceCoordinator(
+            historyStore = history,
+            observationStore = observations,
+            exactRunSource = M4ExactRunSource { _, _, _, runs, capturedAt, _ ->
+                dailyRequests += runs
+                ExactRunAcquisitionResult(
+                    runs.flatMap { run -> M4_MODEL_TEST_FAMILIES.map { sourceForecast(it, run, capturedAt) } },
+                    emptyList(),
+                )
+            },
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> error("Stored station sufficient") },
+            observationSource = M4ObservationSource { _, _, _ -> error("Stored observations fresh") },
+            sampleProducer = producer,
+            diagnostics = recorder,
+            individualRunSource = M4IndividualRunSource { _, _, _, identities, capturedAt ->
+                individualRequests += identities
+                val successful = identities.filter { it.modelFamily == ModelFamily.NOAA_GFS }
+                ExactRunAcquisitionResult(
+                    successful.map { sourceForecast(it.modelFamily, it.modelRun, capturedAt) },
+                    identities - successful.toSet(),
+                )
+            },
+        )
+
+        recorder.start()
+        coordinator.prepareSamples(coordinate, 12, "Europe/Moscow", evaluatedAt)
+        val report = recorder.finish(ForecastRefreshResult.Updated, evaluatedAt)
+        assertEquals(
+            mapOf(ModelFamily.NOAA_GFS to gfsRun, ModelFamily.ECMWF_IFS to ifsRun, ModelFamily.DWD_ICON to iconRun),
+            individualRequests.single().associate { it.modelFamily to it.modelRun },
+        )
+        assertEquals(1, dailyRequests.single().size)
+        assertEquals(ForecastM4IndividualRunResults(1, 2, 1), report.m4IndividualRunResults)
+        assertTrue(report.exactRunAcquisitionAttempted)
+        assertEquals(3, producer.producedForecasts.size)
+        assertTrue(producer.producedForecasts.all { it.provider == ForecastProvider.OPEN_METEO &&
+            it.modelRun.epochSecond % 86400L == 0L })
+        assertEquals(7, history.readSince(coordinate, evaluatedAt.minus(Duration.ofDays(30))).size)
+
+        coordinator.catchUp(coordinate, 12, "Europe/Moscow", evaluatedAt.plusSeconds(60))
+        assertTrue(individualRequests[1].none { it in individualRequests[0] })
+        assertTrue(dailyRequests.all { it.size <= 1 })
     }
 
     @Test

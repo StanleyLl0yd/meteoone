@@ -457,6 +457,73 @@ class ForecastRepositoryTest {
     }
 
     @Test
+    fun committedOfficialRunsAreCapturedOnceWithoutHistoricalDownloads() = runBlocking {
+        val history = FakeHistoryStore()
+        val recorder = RefreshDiagnosticRecorder()
+        val official = sourceForecast(ForecastProvider.NOAA_NOMADS, ModelFamily.NOAA_GFS, 11.0)
+        val proxy = sourceForecast(ForecastProvider.OPEN_METEO, ModelFamily.ECMWF_IFS, 12.0)
+            .let { it.copy(origin = it.origin.copy(modelRun = null)) }
+        val past = sourceForecast(ForecastProvider.DWD_OPEN_DATA, ModelFamily.DWD_ICON, 13.0)
+            .let { it.copy(hourly = listOf(hourly(generatedAt, 13.0))) }
+        var delivered = official
+        val repository = DefaultForecastRepository(
+            store = FakeStore(),
+            refreshSource = ForecastRefreshSource { _, _, _, _ ->
+                available(forecast(12.0), listOf(delivered, proxy, past))
+            },
+            clock = clock,
+            ioDispatcher = Dispatchers.Unconfined,
+            diagnosticRecorder = recorder,
+            deliveredRunArchive = M4DeliveredRunArchive(history),
+        )
+
+        val first = requireNotNull(repository.diagnose(coordinate, null, "UTC"))
+        assertEquals(ForecastRefreshResult.Updated, first.refreshOutcome)
+        assertEquals(ForecastM4DeliveredRunResults(inserted = 1, ineligible = 2), first.m4DeliveredRunResults)
+        assertTrue(first.sanitizedText("0.4.11", "arm64-v8a").contains(
+            "M4 delivered run results: inserted=1 retained=0 ineligible=2 failed=false",
+        ))
+        delivered = official.copy(hourly = listOf(hourly(generatedAt.plusSeconds(3600), 99.0)))
+        val second = requireNotNull(repository.diagnose(coordinate, null, "UTC"))
+        assertEquals(ForecastM4DeliveredRunResults(retained = 1, ineligible = 2), second.m4DeliveredRunResults)
+        val stored = history.readSince(coordinate, generatedAt.minus(Duration.ofDays(1))).single()
+        assertEquals(official.origin.modelRun, stored.modelRun)
+        assertEquals(generatedAt, stored.firstCapturedAt)
+        assertEquals(11.0, stored.hourly.single().temperatureC)
+        assertEquals(1, history.archiveCalls)
+
+        delivered = official.copy(origin = official.origin.copy(modelRun = generatedAt.minusSeconds(3600)))
+        assertEquals(ForecastRefreshResult.Updated, repository.refresh(coordinate, null, "UTC"))
+        assertEquals(2, history.readSince(coordinate, generatedAt.minus(Duration.ofDays(1))).size)
+    }
+
+    @Test
+    fun deliveredArchiveFailureDoesNotInvalidateCommittedSnapshot() = runBlocking {
+        val history = object : ForecastVerificationHistoryStore by FakeHistoryStore() {
+            override suspend fun readSince(
+                coordinate: ForecastCoordinate,
+                modelRunFromInclusive: Instant,
+            ): List<StoredVerificationForecastRun> = error("private diagnostic detail")
+        }
+        val fresh = forecast(12.0)
+        val official = sourceForecast(ForecastProvider.NOAA_NOMADS, ModelFamily.NOAA_GFS, 11.0)
+        val repository = DefaultForecastRepository(
+            store = FakeStore(),
+            refreshSource = ForecastRefreshSource { _, _, _, _ -> available(fresh, listOf(official)) },
+            clock = clock,
+            ioDispatcher = Dispatchers.Unconfined,
+            diagnosticRecorder = RefreshDiagnosticRecorder(),
+            deliveredRunArchive = M4DeliveredRunArchive(history),
+        )
+
+        val report = requireNotNull(repository.diagnose(coordinate, null, "UTC"))
+        assertEquals(ForecastRefreshResult.Updated, report.refreshOutcome)
+        assertEquals(ForecastM4DeliveredRunResults(failed = true), report.m4DeliveredRunResults)
+        assertEquals(fresh, requireNotNull(repository.observe(coordinate).first()).forecast)
+        assertFalse(report.sanitizedText("0.4.11", "arm64-v8a").contains("private diagnostic detail"))
+    }
+
+    @Test
     fun diagnosticRefreshIsOptInAndNeverCarriesEventsAcrossSessions() = runBlocking {
         val recorder = RefreshDiagnosticRecorder()
         var cancel = false

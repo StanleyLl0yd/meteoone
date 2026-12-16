@@ -9,7 +9,9 @@ import com.sl.meteoone.core.model.ModelFamily
 import com.sl.meteoone.core.model.SourceForecast
 import com.sl.meteoone.core.model.WeatherCondition
 import com.sl.meteoone.forecast.data.openmeteo.OpenMeteoModel
+import java.time.Clock
 import java.time.Instant
+import java.time.ZoneOffset
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -124,6 +126,62 @@ class ExactRunForecastAcquirerTest {
         for (identity in invalid) {
             assertFailsWith<IllegalArgumentException> {
                 acquirer.acquire(coordinate, null, "UTC", listOf(firstRun), capturedAt, setOf(identity))
+            }
+        }
+        assertTrue(source.calls.isEmpty())
+    }
+
+    @Test
+    fun individualCyclesRequestOnlyNamedFamiliesAndStampReceipt() {
+        val source = RecordingSource()
+        val receipt = capturedAt.plusSeconds(5)
+        val acquirer = ExactRunForecastAcquirer(source, Clock.fixed(receipt, ZoneOffset.UTC))
+        val gfs = ExactRunSourceIdentity(
+            ForecastProvider.OPEN_METEO, ModelFamily.NOAA_GFS, firstRun.plusSeconds(21600),
+        )
+        val icon = ExactRunSourceIdentity(
+            ForecastProvider.OPEN_METEO, ModelFamily.DWD_ICON, secondRun.plusSeconds(43200),
+        )
+        val result = acquirer.acquireIndividual(coordinate, null, "UTC", listOf(gfs, icon), capturedAt)
+        assertEquals(
+            listOf(
+                FailureKey(OpenMeteoModel.NOAA_GFS_GLOBAL, gfs.modelRun),
+                FailureKey(OpenMeteoModel.DWD_ICON_GLOBAL, icon.modelRun),
+            ),
+            source.calls,
+        )
+        assertEquals(2, result.forecasts.size)
+        assertTrue(result.forecasts.all { it.origin.generatedAt == receipt })
+        assertTrue(result.failedSources.isEmpty())
+    }
+
+    @Test
+    fun individualHintCanAcquireDailyRunBeforeLegacyGuard() {
+        val source = RecordingSource()
+        val at = firstRun.plusSeconds(4 * 3600)
+        val acquirer = ExactRunForecastAcquirer(source, Clock.fixed(at, ZoneOffset.UTC))
+        val icon = ExactRunSourceIdentity(ForecastProvider.OPEN_METEO, ModelFamily.DWD_ICON, firstRun)
+        val result = acquirer.acquireIndividual(coordinate, null, "UTC", listOf(icon), at)
+        assertEquals(listOf(FailureKey(OpenMeteoModel.DWD_ICON_GLOBAL, firstRun)), source.calls)
+        assertEquals(1, result.forecasts.size)
+    }
+
+    @Test
+    fun individualCyclesRejectInvalidRequestsBeforeNetworkWork() {
+        val source = RecordingSource()
+        val acquirer = ExactRunForecastAcquirer(source)
+        val valid = ExactRunSourceIdentity(
+            ForecastProvider.OPEN_METEO, ModelFamily.NOAA_GFS, firstRun.plusSeconds(21600),
+        )
+        for (identities in listOf(
+            emptyList(),
+            listOf(valid, valid),
+            listOf(valid.copy(modelRun = capturedAt.plusSeconds(21600))),
+            listOf(valid.copy(modelRun = valid.modelRun.plusSeconds(1))),
+            listOf(valid.copy(provider = ForecastProvider.NOAA_NOMADS)),
+        )) {
+            assertFailsWith<IllegalArgumentException> {
+                acquirer.acquireIndividual(coordinate, null, "UTC", identities, capturedAt)
             }
         }
         assertTrue(source.calls.isEmpty())

@@ -18,7 +18,8 @@ MeteoOne stores the minimum state needed for its offline-first forecast behavior
 
 - the active privacy-reduced 0.1-degree forecast-grid coordinate;
 - the active time-zone identifier;
-- cached fused forecast snapshots, per-source/model comparison evidence, failed-source identities, and forecast provenance/freshness information;\n- bounded local verification forecast history plus public observation-station metadata and weather observations used to evaluate model skill.
+- cached fused forecast snapshots, per-source/model comparison evidence, failed-source identities, and forecast provenance/freshness information;
+- bounded local verification forecast history (including exact official source captures and recent individual archive cycles) plus public observation-station metadata and weather observations used to evaluate model skill.
 
 The current alpha location flow does not persist device elevation for the active target.
 
@@ -31,6 +32,8 @@ Android backup is disabled for the application. Clearing MeteoOne's app storage 
 MeteoOne obtains forecast data over HTTPS from weather-data services, including Open-Meteo and direct official-source paths for NOAA/NCEP GFS, ECMWF IFS Open Data, and DWD ICON Open Data. M4 also retrieves public surface-station observations over HTTPS from NOAA/NCEI Global Historical Climatology Network hourly (GHCNh), including NOAA's public Open Data Dissemination archive hosted on AWS, for on-device forecast verification. MeteoOne also retrieves recent public SYNOP observations from the WMO WIS2 Global Cache hosted on AWS, where a locally eligible station is available.
 
 Where a forecast-provider request needs a location, MeteoOne may send the privacy-reduced forecast-grid coordinate and related forecast request parameters. MeteoOne does not send the raw device latitude or longitude to forecast providers. GHCNh station selection is performed locally against the privacy-reduced coordinate; GHCNh data requests identify public stations/years or public station-code prefixes when checking available annual files, rather than sending the device coordinate. WIS2 likewise selects from a bundled public station catalogue locally and requests public national-centre/station identifiers and UTC dates/times, which may indirectly indicate the approximate forecast area. No raw device coordinate is sent to WIS2.
+
+Historical verification can request individual archived runs from the Open-Meteo Single Runs API using the same reduced forecast grid and run time. The existing per-refresh archive request budget and local retention remain bounded. Public model publication metadata is retrieved at fixed endpoints without any location or user data, at most four requests per hour of an active process; no new recipient, permission, persistent telemetry or automatic upload is introduced.
 
 As with any Internet request, an external service can receive ordinary transport metadata such as the public IP address used for the connection. Processing and retention performed by an external weather provider is governed by that provider's own terms and privacy practices.
 
@@ -83,7 +86,8 @@ MeteoOne хранит минимальный набор данных, необх
 
 - активную координату сетки прогноза с пониженной точностью 0,1°;
 - идентификатор часового пояса активной цели;
-- кэшированные объединённые прогнозы, данные отдельных источников/моделей для сравнения, идентификаторы недоступных источников, а также сведения о происхождении и актуальности прогноза;\n- ограниченную по сроку локальную историю прогнозов для проверки, метаданные публичных метеостанций и погодные наблюдения, используемые для оценки качества моделей.
+- кэшированные объединённые прогнозы, данные отдельных источников/моделей для сравнения, идентификаторы недоступных источников, а также сведения о происхождении и актуальности прогноза;
+- ограниченную по сроку локальную историю прогнозов для проверки (включая запуски официальных источников с точной идентификацией и дополнительные недавние архивные циклы), метаданные публичных метеостанций и погодные наблюдения, используемые для оценки качества моделей.
 
 Текущий alpha-сценарий определения местоположения не сохраняет высоту устройства для активной цели.
 
@@ -96,6 +100,8 @@ MeteoOne хранит минимальный набор данных, необх
 MeteoOne получает прогнозы по HTTPS от погодных сервисов, включая Open-Meteo и прямые официальные источники NOAA/NCEP GFS, ECMWF IFS Open Data и DWD ICON Open Data. M4 также получает по HTTPS публичные станционные наблюдения NOAA/NCEI Global Historical Climatology Network hourly (GHCNh), в том числе из официального публичного архива NOAA Open Data Dissemination на AWS, для локальной проверки прогноза. При наличии подходящей станции MeteoOne также получает свежие публичные наблюдения SYNOP из глобального кеша WMO WIS2 на AWS.
 
 Если запрос к поставщику прогноза требует местоположение, MeteoOne может передавать координату сетки прогноза с пониженной точностью и связанные параметры запроса. Исходные широта и долгота устройства поставщикам прогноза не передаются. Выбор станции GHCNh выполняется локально по координате с пониженной точностью; запросы данных GHCNh указывают публичную станцию и год либо публичный префикс кода станции для проверки наличия годовых файлов, а не координату устройства. Станции WIS2 также выбираются локально из встроенного публичного каталога. Запросы содержат публичные идентификаторы национальной службы и станции, даты и время UTC, которые могут косвенно указывать на приблизительный район прогноза. Исходная координата устройства в WIS2 не передаётся.
+
+При проверке прогнозов приложение может получать отдельные архивные запуски через Open-Meteo Single Runs API, используя ту же координату сетки с пониженной точностью и время запуска. Сохраняются ограничения на число архивных запросов за обновление и сроки локального хранения. Публичные метаданные публикации моделей запрашиваются по фиксированным адресам без координат или пользовательских данных, не более четырёх запросов в час в активном процессе. Новые получатели данных, разрешения, сохраняемая телеметрия и автоматическая отправка отчётов не добавляются.
 
 Как и при любом интернет-соединении, внешний сервис может получать обычные транспортные метаданные, например публичный IP-адрес соединения. Обработка и сроки хранения данных внешним поставщиком определяются его собственными условиями и политикой конфиденциальности.
 
