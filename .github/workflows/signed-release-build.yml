@@ -12,7 +12,7 @@ concurrency:
 jobs:
   validate:
     name: Validate release request
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       actions: read
@@ -135,7 +135,7 @@ jobs:
   build-sign-release:
     name: Build, verify and publish signed release
     needs: validate
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 35
     permissions:
       contents: write
