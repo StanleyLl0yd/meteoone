@@ -1,0 +1,85 @@
+name: M4 Publication Metadata Probe
+
+on:
+  push:
+    branches: [research/m4-publication-metadata]
+
+permissions: {}
+
+jobs:
+  public-status:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Compare documented publication hints with exact archived runs
+        run: |
+          python3 - <<'PY'
+          import datetime as dt
+          import json
+          import time
+          import urllib.parse
+          import urllib.request
+          import urllib.error
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          opener = urllib.request.build_opener(NoRedirect())
+          now = int(time.time())
+          def fetch(url, limit):
+              try:
+                  with opener.open(url, timeout=15) as response:
+                      data = response.read(limit + 1)
+                      if len(data) > limit:
+                          raise ValueError("size")
+                      return json.loads(data)
+              except urllib.error.HTTPError as error:
+                  print("HTTP_FAILURE", error.code)
+              except (OSError, ValueError) as error:
+                  print("FETCH_FAILURE", type(error).__name__)
+              return None
+
+          def valid(meta):
+              if not isinstance(meta, dict):
+                  return False
+              keys = ("last_run_initialisation_time", "last_run_availability_time", "update_interval_seconds")
+              if any(type(meta.get(key)) is not int for key in keys):
+                  return False
+              init, available, interval = (meta[key] for key in keys)
+              return now - 86400 <= init <= available <= now - 600 and init % 21600 == 0 and interval == 21600
+
+          families = {
+              "ecmwf_ifs": ("ecmwf_ifs",),
+              "icon_global": ("dwd_icon_global_native",),
+              "ncep_gfs_global": ("ncep_gfs013", "ncep_gfs025"),
+          }
+          for family, domains in families.items():
+              results = []
+              for domain in domains:
+                  url = f"https://api.open-meteo.com/data/{domain}/static/meta.json"
+                  meta = fetch(url, 32768)
+                  if not isinstance(meta, dict):
+                      print("META", family, domain, "UNAVAILABLE")
+                      continue
+                  keys = ("last_run_initialisation_time", "last_run_availability_time", "update_interval_seconds")
+                  print("META", family, domain, {key: meta.get(key) if type(meta.get(key)) is int else None for key in keys}, "eligible", valid(meta))
+                  if valid(meta):
+                      results.append(meta["last_run_initialisation_time"])
+              if len(results) != len(domains) or len(set(results)) != 1:
+                  print("ARCHIVE", family, "NO_CONSISTENT_HINT")
+                  continue
+              run = results[0]
+              utc = dt.datetime.fromtimestamp(run, dt.timezone.utc)
+              fields = ("temperature_2m","pressure_msl","wind_speed_10m","wind_direction_10m","precipitation")
+              params = dict(latitude=52.5, longitude=13.4, cell_selection="land", models=family, hourly=",".join(fields), forecast_hours=72, timezone="UTC", timeformat="unixtime", temperature_unit="celsius", wind_speed_unit="ms", precipitation_unit="mm", run=utc.strftime("%Y-%m-%dT%H:%M"))
+              data = fetch("https://single-runs-api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode(params), 262144)
+              hours = data.get("hourly", {}) if isinstance(data, dict) else {}
+              times = hours.get("time", [])
+              valid_times = isinstance(times, list) and len(times) == 72 and all(type(t) is int for t in times) and times[0] in (run, run + 3600) and all(b-a == 3600 for a,b in zip(times,times[1:]))
+              valid_fields = all(isinstance(hours.get(field),list) and len(hours[field]) == 72 for field in fields)
+              print("ARCHIVE", family, "run", utc.isoformat(), "age_hours", round((now-run)/3600,2), "valid_shape", bool(valid_times and valid_fields))
+              time.sleep(1)
+          PY
