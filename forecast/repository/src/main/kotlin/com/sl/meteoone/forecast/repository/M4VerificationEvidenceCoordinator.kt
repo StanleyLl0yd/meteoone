@@ -213,6 +213,7 @@ internal class M4VerificationEvidenceCoordinator(
             planIndividualRuns(history, coordinate, elevationMeters, timeZoneId, evaluatedAt, lastIndividualAttempts)
         }.orEmpty()
         if (individualRuns.isNotEmpty()) {
+            diagnostics.m4RunAcquisition(true)
             diagnostics.m4Stage(M4DiagnosticStage.EXACT_RUN_ACQUISITION)
             individualRuns.forEach { lastIndividualAttempts[it] = evaluatedAt }
             currentCoroutineContext().ensureActive()
@@ -229,10 +230,10 @@ internal class M4VerificationEvidenceCoordinator(
             }
             currentCoroutineContext().ensureActive()
             diagnostics.m4Stage(M4DiagnosticStage.HISTORY_ARCHIVE)
-            if (acquired.forecasts.isNotEmpty()) {
-                historyStore.archive(coordinate, acquired.forecasts)
-            }
-            diagnostics.m4IndividualRunResults(acquired.forecasts.size, acquired.failedSources.size)
+            val inserted = if (acquired.forecasts.isNotEmpty()) {
+                historyStore.archive(coordinate, acquired.forecasts).insertedRuns
+            } else 0
+            diagnostics.m4IndividualRunResults(acquired.forecasts.size, acquired.failedSources.size, inserted)
             diagnostics.m4Stage(M4DiagnosticStage.HISTORY_REREAD)
             history = historyStore.readSince(coordinate, fromInclusive)
             diagnostics.m4StoredRuns(history.size)
@@ -242,7 +243,7 @@ internal class M4VerificationEvidenceCoordinator(
             maxRuns = if (individualRuns.isEmpty()) M4_MAX_RUNS_PER_REFRESH else 1,
         )
         val attemptedRunAcquisition = runsToAcquire.isNotEmpty()
-        diagnostics.m4RunAcquisition(attemptedRunAcquisition)
+        diagnostics.m4RunAcquisition(attemptedRunAcquisition || individualRuns.isNotEmpty())
 
         if (attemptedRunAcquisition) {
             diagnostics.m4Stage(M4DiagnosticStage.EXACT_RUN_ACQUISITION)

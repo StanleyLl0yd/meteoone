@@ -45,6 +45,12 @@ data class ForecastM4RunResults(
     val skipped: Int = 0,
 )
 
+data class ForecastM4IndividualRunResults(
+    val acquired: Int,
+    val failed: Int,
+    val inserted: Int,
+)
+
 data class ForecastM4DeliveredRunResults(
     val inserted: Int = 0,
     val retained: Int = 0,
@@ -70,7 +76,7 @@ data class ForecastDiagnosticReport(
     val wis2Observations: Int = 0,
     val selectedObservationSource: ForecastObservationSource? = null,
     val m4DeliveredRunResults: ForecastM4DeliveredRunResults? = null,
-    val m4IndividualRunResults: ForecastM4RunResults? = null,
+    val m4IndividualRunResults: ForecastM4IndividualRunResults? = null,
 ) {
     /** Strict field allowlist: no coordinates, station IDs, paths, URLs or network exceptions. */
     fun sanitizedText(version: String, abi: String): String = buildString {
@@ -102,7 +108,7 @@ data class ForecastDiagnosticReport(
             appendLine("M4 exact run results: acquired=${it.acquired} failed=${it.failed} retained=${it.retained} skipped=${it.skipped}")
         }
         m4IndividualRunResults?.let {
-            appendLine("M4 individual run results: acquired=${it.acquired} failed=${it.failed}")
+            appendLine("M4 individual run results: acquired=${it.acquired} failed=${it.failed} inserted=${it.inserted}")
         }
         appendLine("M4 stored runs: $storedRuns")
         m4DeliveredRunResults?.let {
@@ -163,7 +169,7 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     private var failureKind: M4DiagnosticFailureKind? = null
     private var runResults: ForecastM4RunResults? = null
     private var deliveredRunResults: ForecastM4DeliveredRunResults? = null
-    private var individualRunResults: ForecastM4RunResults? = null
+    private var individualRunResults: ForecastM4IndividualRunResults? = null
     private val timingsMillis = mutableMapOf<ForecastDiagnosticTiming, Long>()
 
     @Synchronized
@@ -292,11 +298,13 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     }
 
     @Synchronized
-    override fun m4IndividualRunResults(acquired: Int, failed: Int) {
-        if (active) individualRunResults = ForecastM4RunResults(
-            acquired.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
+    override fun m4IndividualRunResults(acquired: Int, failed: Int, inserted: Int) {
+        if (!active) return
+        val safeAcquired = acquired.coerceIn(0, MAX_DIAGNOSTIC_COUNT)
+        individualRunResults = ForecastM4IndividualRunResults(
+            safeAcquired,
             failed.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
-            retained = 0,
+            inserted.coerceIn(0, safeAcquired),
         )
     }
 

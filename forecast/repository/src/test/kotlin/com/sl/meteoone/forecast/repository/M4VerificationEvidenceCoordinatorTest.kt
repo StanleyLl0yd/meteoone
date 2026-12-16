@@ -283,7 +283,8 @@ class M4VerificationEvidenceCoordinatorTest {
             individualRequests.single().associate { it.modelFamily to it.modelRun },
         )
         assertEquals(1, dailyRequests.single().size)
-        assertEquals(ForecastM4RunResults(1, 2, 0), report.m4IndividualRunResults)
+        assertEquals(ForecastM4IndividualRunResults(1, 2, 1), report.m4IndividualRunResults)
+        assertTrue(report.exactRunAcquisitionAttempted)
         assertEquals(3, producer.producedForecasts.size)
         assertTrue(producer.producedForecasts.all { it.provider == ForecastProvider.OPEN_METEO &&
             it.modelRun.epochSecond % 86400L == 0L })
