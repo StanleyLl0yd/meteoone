@@ -9,48 +9,32 @@ permissions: {}
 jobs:
   public-grid:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up JDK
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "17"
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
-        with:
-          cmdline-tools-version: 15859902
-          packages: platform-tools
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          cache-disabled: true
-          validate-wrappers: true
-      - name: Install Android SDK packages
-        run: android sdk install platforms/android-37.1 build-tools/37.0.0
-      - name: Execute production exact-run adapter on a fixed public test grid
-        env:
-          METEOONE_M4_CYCLE_PROBE: "1"
-        run: >-
-          ./gradlew --no-daemon --stacktrace :forecast:data:testDebugUnitTest
-          --tests com.sl.meteoone.forecast.data.execution.M4IndividualCycleLiveProbeTest
-      - name: Print aggregate cycle evidence
-        if: always()
+      - name: Inspect only response unit metadata of the rejected public-grid cycle
         run: |
           python3 - <<'PY'
-          import pathlib
-          import xml.etree.ElementTree as ET
-          for p in pathlib.Path("forecast/data/build/test-results/testDebugUnitTest").glob("*M4IndividualCycleLiveProbeTest.xml"):
-              root = ET.parse(p).getroot()
-              print("tests", root.attrib.get("tests"), "failures", root.attrib.get("failures"))
-              for item in root.iter("system-out"):
-                  for line in (item.text or "").splitlines():
-                      if line.startswith("M4_CYCLE_PROBE "):
-                          print(line)
+          import json, urllib.parse, urllib.request, urllib.error
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          fields = ("temperature_2m","pressure_msl","wind_speed_10m","wind_direction_10m","precipitation")
+          params = dict(latitude=52.5, longitude=13.4, cell_selection="land", models="icon_global", hourly=",".join(fields), forecast_hours=72, timezone="UTC", timeformat="unixtime", temperature_unit="celsius", wind_speed_unit="ms", precipitation_unit="mm", run="2026-12-14T12:00")
+          url = "https://single-runs-api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode(params)
+          try:
+              with urllib.request.build_opener(NoRedirect()).open(url, timeout=20) as response:
+                  data = response.read(262145)
+                  assert len(data) <= 262144
+                  payload = json.loads(data)
+                  units = payload.get("hourly_units", {})
+                  hourly = payload.get("hourly", {})
+                  for field in ("time",) + fields:
+                      u = units.get(field)
+                      values = hourly.get(field)
+                      print("UNIT", field, repr(u)[:80], "count", len(values) if isinstance(values,list) else None, "nonnull", sum(v is not None for v in values) if isinstance(values,list) else None)
+          except urllib.error.HTTPError as error:
+              print("HTTP_FAILURE", error.code)
+              raise SystemExit(1)
           PY
