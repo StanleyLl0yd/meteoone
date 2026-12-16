@@ -11,6 +11,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.random.Random
 
 class EcCodesDefinitionsArchiveTest {
     @Test
@@ -64,6 +65,46 @@ class EcCodesDefinitionsArchiveTest {
                 )
             }
             assertFalse(parent.resolve("escape.def").exists())
+        } finally {
+            parent.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `larger verified archive is staged and temporary file is removed`() {
+        val data = Random(42).nextBytes(9 * 1024 * 1024)
+        val archive = zipOf("bufr/tables/test.table" to data)
+        assertTrue(archive.size > 8 * 1024 * 1024)
+        val parent = createTempDirectory("eccodes-large-archive").toFile()
+        val destination = parent.resolve("definitions").also { check(it.mkdir()) }
+        try {
+            EcCodesDefinitionsArchive.extractAndVerify(
+                input = ByteArrayInputStream(archive),
+                destination = destination,
+                expectedSha256 = archive.sha256(),
+            )
+            assertEquals(data.sha256(), destination.resolve("bufr/tables/test.table").readBytes().sha256())
+            assertEquals(listOf("definitions"), parent.list()!!.sorted())
+        } finally {
+            parent.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `temporary archive is removed when digest is invalid`() {
+        val archive = zipOf("bufr/tables/test.table" to byteArrayOf(1))
+        val parent = createTempDirectory("eccodes-invalid-archive").toFile()
+        val destination = parent.resolve("definitions").also { check(it.mkdir()) }
+        try {
+            assertFailsWith<IllegalArgumentException> {
+                EcCodesDefinitionsArchive.extractAndVerify(
+                    input = ByteArrayInputStream(archive),
+                    destination = destination,
+                    expectedSha256 = "0".repeat(64),
+                )
+            }
+            assertEquals(listOf("definitions"), parent.list()!!.sorted())
+            assertTrue(destination.list()!!.isEmpty())
         } finally {
             parent.deleteRecursively()
         }

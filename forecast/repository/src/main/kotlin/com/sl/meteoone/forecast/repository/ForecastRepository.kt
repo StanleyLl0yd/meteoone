@@ -25,6 +25,13 @@ interface ForecastRepository {
         timeZoneId: String,
     ): ForecastRefreshReceipt = ForecastRefreshReceipt(refresh(coordinate, elevationMeters, timeZoneId))
 
+    /** Best-effort historical maintenance, separate from the current snapshot publication. */
+    suspend fun catchUpVerification(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+    ) {}
+
     /**
      * Explicit opt-in diagnostic refresh. Returns only transient aggregate evidence, or null when
      * a repository does not support diagnostics. Nothing is persisted or uploaded.
@@ -91,7 +98,11 @@ enum class ForecastFreshness {
 data class ForecastRefreshReceipt(
     val outcome: ForecastRefreshResult,
     val generatedAt: Instant? = null,
+    val foregroundTimingsMillis: Map<ForegroundRefreshStage, Long> = emptyMap(),
+    val foregroundEvidenceBusy: Boolean = false,
 )
+
+enum class ForegroundRefreshStage { LOCK_WAIT, LOCAL_EVIDENCE, FORECAST_ACQUISITION, FUSION, CACHE_WRITE }
 
 sealed interface ForecastRefreshResult {
     data object Updated : ForecastRefreshResult

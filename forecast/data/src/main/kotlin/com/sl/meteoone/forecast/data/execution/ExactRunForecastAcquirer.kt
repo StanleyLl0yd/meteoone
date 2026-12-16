@@ -12,9 +12,11 @@ import com.sl.meteoone.forecast.data.openmeteo.OpenMeteoModel
 import com.sl.meteoone.forecast.data.openmeteo.OpenMeteoSingleRunMapper
 import com.sl.meteoone.forecast.data.openmeteo.OpenMeteoSingleRunRequestPlanner
 import com.sl.meteoone.forecast.data.transport.ForecastHttpAdapter
+import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
+import java.util.concurrent.CancellationException
 
 private const val MAX_EXACT_RUNS_PER_ACQUISITION = 2
 private val EXACT_RUN_PUBLICATION_GUARD: Duration = Duration.ofHours(7)
@@ -55,6 +57,7 @@ data class ExactRunAcquisitionResult(
 
 class ExactRunForecastAcquirer internal constructor(
     private val source: ExactRunSource,
+    private val clock: Clock = Clock.systemUTC(),
 ) {
     fun acquire(
         coordinate: ForecastCoordinate,
@@ -93,6 +96,41 @@ class ExactRunForecastAcquirer internal constructor(
                 identity.modelRun in sortedRuns && MODELS.any { it.modelFamily == identity.modelFamily }
         }) { "Already-captured exact sources must belong to this acquisition" }
 
+        val identities = sortedRuns.flatMap { run ->
+            MODELS.map { model -> ExactRunSourceIdentity(ForecastProvider.OPEN_METEO, model.modelFamily, run) }
+        }.filterNot { it in alreadyCaptured }
+        return fetchIdentities(coordinate, elevationMeters, timeZoneId, identities, capturedAt, stampReceipt = false)
+    }
+
+    /** Individual cycle probes are planned from source-specific evidence, not the daily guard. */
+    fun acquireIndividual(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+        identities: List<ExactRunSourceIdentity>,
+        capturedAt: Instant,
+    ): ExactRunAcquisitionResult {
+        require(identities.isNotEmpty() && identities.size <= MAX_EXACT_RUNS_PER_ACQUISITION * 3)
+        require(identities.toSet().size == identities.size)
+        val oldestAllowedRun = capturedAt.minus(EXACT_RUN_MAX_AGE)
+        require(identities.all { identity ->
+            val run = identity.modelRun
+            identity.provider == ForecastProvider.OPEN_METEO &&
+                MODELS.any { it.modelFamily == identity.modelFamily } &&
+                run.nano == 0 && run.epochSecond % 21600L == 0L &&
+                !run.isAfter(capturedAt) && !run.isBefore(oldestAllowedRun)
+        }) { "Individual acquisition requires bounded known-family six-hour cycles" }
+        return fetchIdentities(coordinate, elevationMeters, timeZoneId, identities, capturedAt, stampReceipt = true)
+    }
+
+    private fun fetchIdentities(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+        identities: List<ExactRunSourceIdentity>,
+        capturedAt: Instant,
+        stampReceipt: Boolean,
+    ): ExactRunAcquisitionResult {
         val location = ForecastLocation(
             latitude = coordinate.latitude,
             longitude = coordinate.longitude,
@@ -101,43 +139,37 @@ class ExactRunForecastAcquirer internal constructor(
         )
         val forecasts = mutableListOf<SourceForecast>()
         val failures = mutableListOf<ExactRunSourceIdentity>()
-        sortedRuns.forEach { run ->
-            MODELS.forEach modelLoop@{ model ->
-                val identity = ExactRunSourceIdentity(
-                    provider = ForecastProvider.OPEN_METEO,
-                    modelFamily = model.modelFamily,
-                    modelRun = run,
+        for (identity in identities) {
+            val model = MODELS.first { it.modelFamily == identity.modelFamily }
+            try {
+                val forecast = source.fetch(
+                    model = model,
+                    coordinate = coordinate,
+                    location = location,
+                    modelRun = identity.modelRun,
+                    capturedAt = capturedAt,
                 )
-                if (identity in alreadyCaptured) return@modelLoop
-                try {
-                    val forecast = source.fetch(
-                        model = model,
-                        coordinate = coordinate,
-                        location = location,
-                        modelRun = run,
-                        capturedAt = capturedAt,
-                    )
-                    require(forecast.origin.provider == identity.provider) {
-                        "Exact-run provider provenance does not match the requested source"
-                    }
-                    require(forecast.origin.modelFamily == identity.modelFamily) {
-                        "Exact-run model-family provenance does not match the requested source"
-                    }
-                    require(forecast.origin.modelRun == identity.modelRun) {
-                        "Exact-run initialization provenance does not match the requested source"
-                    }
-                    forecasts += forecast
-                } catch (_: Exception) {
-                    failures += identity
-                } catch (_: LinkageError) {
-                    failures += identity
+                require(forecast.origin.provider == identity.provider) {
+                    "Exact-run provider provenance does not match the requested source"
                 }
+                require(forecast.origin.modelFamily == identity.modelFamily) {
+                    "Exact-run model-family provenance does not match the requested source"
+                }
+                require(forecast.origin.modelRun == identity.modelRun) {
+                    "Exact-run initialization provenance does not match the requested source"
+                }
+                forecasts += if (stampReceipt) {
+                    forecast.copy(origin = forecast.origin.copy(generatedAt = maxOf(capturedAt, clock.instant())))
+                } else forecast
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failures += identity
+            } catch (_: LinkageError) {
+                failures += identity
             }
         }
-        return ExactRunAcquisitionResult(
-            forecasts = forecasts,
-            failedSources = failures,
-        )
+        return ExactRunAcquisitionResult(forecasts, failures)
     }
 
     companion object {

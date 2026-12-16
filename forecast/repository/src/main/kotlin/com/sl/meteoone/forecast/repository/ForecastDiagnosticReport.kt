@@ -7,6 +7,7 @@ import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailure
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticProbe
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticTiming
 import com.sl.meteoone.forecast.domain.ForecastWeightParameter
+import com.sl.meteoone.forecast.domain.ForecastObservationSource
 import com.sl.meteoone.forecast.domain.M4DiagnosticStage
 import com.sl.meteoone.forecast.domain.M4DiagnosticFailureKind
 import java.time.Instant
@@ -44,6 +45,19 @@ data class ForecastM4RunResults(
     val skipped: Int = 0,
 )
 
+data class ForecastM4IndividualRunResults(
+    val acquired: Int,
+    val failed: Int,
+    val inserted: Int,
+)
+
+data class ForecastM4DeliveredRunResults(
+    val inserted: Int = 0,
+    val retained: Int = 0,
+    val ineligible: Int = 0,
+    val failed: Boolean = false,
+)
+
 data class ForecastDiagnosticReport(
     val capturedAt: Instant,
     val refreshOutcome: ForecastRefreshResult,
@@ -59,6 +73,11 @@ data class ForecastDiagnosticReport(
     val m4RunResults: ForecastM4RunResults? = null,
     val m4FailureStage: M4DiagnosticStage? = null,
     val m4FailureKind: M4DiagnosticFailureKind? = null,
+    val wis2Observations: Int = 0,
+    val selectedObservationSource: ForecastObservationSource? = null,
+    val m4DeliveredRunResults: ForecastM4DeliveredRunResults? = null,
+    val m4IndividualRunResults: ForecastM4IndividualRunResults? = null,
+    val m4PublicationHints: Int? = null,
 ) {
     /** Strict field allowlist: no coordinates, station IDs, paths, URLs or network exceptions. */
     fun sanitizedText(version: String, abi: String): String = buildString {
@@ -89,10 +108,23 @@ data class ForecastDiagnosticReport(
         m4RunResults?.let {
             appendLine("M4 exact run results: acquired=${it.acquired} failed=${it.failed} retained=${it.retained} skipped=${it.skipped}")
         }
+        m4PublicationHints?.let { appendLine("M4 publication hints: $it") }
+        m4IndividualRunResults?.let {
+            appendLine("M4 individual run results: acquired=${it.acquired} failed=${it.failed} inserted=${it.inserted}")
+        }
         appendLine("M4 stored runs: $storedRuns")
+        m4DeliveredRunResults?.let {
+            appendLine(
+                "M4 delivered run results: inserted=${it.inserted} retained=${it.retained} " +
+                    "ineligible=${it.ineligible} failed=${it.failed}",
+            )
+        }
         appendLine("M4 GHCNh observations: $ghcnhObservations")
+        appendLine("M4 WIS2 observations: $wis2Observations")
+        appendLine("M4 observation source: ${selectedObservationSource?.name ?: "NONE"}")
         observationIssues.forEach { (issue, count) ->
-            appendLine("M4 GHCNh issue: ${issue.sanitizedFields()} count=$count")
+            val source = if (issue.stage.name.startsWith("WIS2_")) "WIS2" else "GHCNh"
+            appendLine("M4 $source issue: ${issue.sanitizedFields()} count=$count")
         }
         ForecastWeightParameter.entries.forEach { parameter ->
             appendLine("M4 ${parameter.name} samples: ${samples[parameter] ?: 0}")
@@ -132,11 +164,15 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     private var attemptedRuns = false
     private var runCount = 0
     private var observationCount = 0
+    private var selectedObservationSource: ForecastObservationSource? = null
     private var sampleCounts = emptyMap<ForecastWeightParameter, Int>()
     private var preparationFailed = false
     private var m4CurrentStage: M4DiagnosticStage? = null
     private var failureKind: M4DiagnosticFailureKind? = null
     private var runResults: ForecastM4RunResults? = null
+    private var deliveredRunResults: ForecastM4DeliveredRunResults? = null
+    private var individualRunResults: ForecastM4IndividualRunResults? = null
+    private var publicationHintCount: Int? = null
     private val timingsMillis = mutableMapOf<ForecastDiagnosticTiming, Long>()
 
     @Synchronized
@@ -169,7 +205,9 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
             },
             exactRunAcquisitionAttempted = attemptedRuns,
             storedRuns = runCount,
-            ghcnhObservations = observationCount,
+            ghcnhObservations = if (selectedObservationSource == ForecastObservationSource.WIS2) 0 else observationCount,
+            wis2Observations = if (selectedObservationSource == ForecastObservationSource.WIS2) observationCount else 0,
+            selectedObservationSource = selectedObservationSource,
             samples = sampleCounts.toMap(),
             weights = weightCounts.map { (identity, count) ->
                 ForecastDiagnosticWeight(
@@ -183,6 +221,9 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
             observationIssues = observationIssueCounts.toMap(),
             timingsMillis = timingsMillis.toMap(),
             m4RunResults = runResults,
+            m4DeliveredRunResults = deliveredRunResults,
+            m4IndividualRunResults = individualRunResults,
+            m4PublicationHints = publicationHintCount,
             m4FailureStage = m4CurrentStage.takeIf { preparationFailed },
             m4FailureKind = failureKind,
         )
@@ -233,6 +274,11 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     }
 
     @Synchronized
+    override fun m4ObservationSource(source: ForecastObservationSource?) {
+        if (active) selectedObservationSource = source
+    }
+
+    @Synchronized
     override fun m4Evidence(observationCount: Int, samples: Map<ForecastWeightParameter, Int>) {
         if (!active) return
         this.observationCount = observationCount.coerceIn(0, MAX_DIAGNOSTIC_COUNT)
@@ -252,6 +298,32 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
             failed.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
             retained.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
             skipped.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
+        )
+    }
+
+    @Synchronized
+    override fun m4PublicationHints(count: Int) {
+        if (active) publicationHintCount = count.coerceIn(0, 3)
+    }
+
+    @Synchronized
+    override fun m4IndividualRunResults(acquired: Int, failed: Int, inserted: Int) {
+        if (!active) return
+        val safeAcquired = acquired.coerceIn(0, MAX_DIAGNOSTIC_COUNT)
+        individualRunResults = ForecastM4IndividualRunResults(
+            safeAcquired,
+            failed.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
+            inserted.coerceIn(0, safeAcquired),
+        )
+    }
+
+    @Synchronized
+    fun m4DeliveredRunResults(result: ForecastM4DeliveredRunResults) {
+        if (!active) return
+        deliveredRunResults = result.copy(
+            inserted = result.inserted.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
+            retained = result.retained.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
+            ineligible = result.ineligible.coerceIn(0, MAX_DIAGNOSTIC_COUNT),
         )
     }
 
@@ -279,11 +351,15 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
         attemptedRuns = false
         runCount = 0
         observationCount = 0
+        selectedObservationSource = null
         sampleCounts = emptyMap()
         preparationFailed = false
         m4CurrentStage = null
         failureKind = null
         runResults = null
+        deliveredRunResults = null
+        individualRunResults = null
+        publicationHintCount = null
         timingsMillis.clear()
     }
 }

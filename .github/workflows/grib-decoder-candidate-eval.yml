@@ -111,6 +111,7 @@ jobs:
           corpus_zip="$RUNNER_TEMP/grib-capability-corpus.zip"
           gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$CORPUS_ARTIFACT_ID/zip" > "$corpus_zip"
           test -s "$corpus_zip"
+          printf '%s  %s\n' "${CORPUS_ARTIFACT_DIGEST#sha256:}" "$corpus_zip" | sha256sum -c -
           printf 'downloaded_zip_bytes\t%s\n' "$(stat -c '%s' "$corpus_zip")" \
             > "$EVIDENCE_DIR/corpus-download.tsv"
           unpacked="$RUNNER_TEMP/grib-capability-corpus"

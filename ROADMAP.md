@@ -78,7 +78,7 @@ Exit: feature-complete pre-release Android app.
 
 Exit (implementation complete): fusion weights are measurable rather than purely heuristic.
 
-**Open M4 maintenance/physical acceptance gate:** [#303](https://github.com/StanleyLl0yd/meteoone/issues/303). Verify the signed Android APK on physical ARM64 hardware, including successful official GRIB decoding, real usable GHCNh observations, autonomous accumulation of immutable exact runs, real matched samples and correct measured/equal-fallback decisions. Sparse evidence may legitimately retain equal weights; do not lower safety thresholds to force activation. Host/emulator or public test-grid results cannot substitute for physical evidence. Investigate unavailable observations or precipitation separately from algorithm defects; never fabricate samples. Close the gate only with the issue's required privacy-safe evidence. M6 starts after this gate is satisfied.
+**Open M4 maintenance/physical acceptance gate:** [#303](https://github.com/StanleyLl0yd/meteoone/issues/303). Verify the signed Android APK on physical ARM64 hardware, including successful official GRIB decoding, real usable qualified WIS2 or GHCNh observations, autonomous accumulation of immutable exact runs, real matched samples and correct measured/equal-fallback decisions. Sparse evidence may legitimately retain equal weights; do not lower safety thresholds to force activation. Host/emulator or public test-grid results cannot substitute for physical evidence. Investigate unavailable observations or precipitation separately from algorithm defects; never fabricate samples. Close the gate only with the issue's required privacy-safe evidence. M6 starts after this gate is satisfied.
 
 ## M5 - Cancelled: proprietary backend
 

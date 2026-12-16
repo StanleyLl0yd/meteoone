@@ -8,6 +8,7 @@ import com.sl.meteoone.forecast.domain.ForecastDiagnosticFailureReason
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticStage
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticTiming
 import com.sl.meteoone.forecast.domain.ForecastWeightParameter
+import com.sl.meteoone.forecast.domain.ForecastObservationSource
 import com.sl.meteoone.forecast.domain.M4DiagnosticStage
 import com.sl.meteoone.forecast.domain.M4DiagnosticFailureKind
 import java.time.Instant
@@ -18,6 +19,29 @@ import kotlin.test.assertTrue
 
 class ForecastDiagnosticRecorderTest {
     private val now = Instant.parse("2026-10-14T08:00:00Z")
+
+    @Test
+    fun wis2EvidenceUsesSeparateCountersAndSanitizedSourceLabel() {
+        val recorder = RefreshDiagnosticRecorder()
+        recorder.start()
+        recorder.m4ObservationSource(ForecastObservationSource.WIS2)
+        recorder.m4Evidence(12, mapOf(ForecastWeightParameter.TEMPERATURE to 5))
+        recorder.m4ObservationIssue(ForecastDiagnosticFailure(
+            ForecastDiagnosticStage.WIS2_ACQUISITION, ForecastDiagnosticFailureReason.NO_USABLE_OBSERVATIONS,
+        ))
+        val report = recorder.finish(ForecastRefreshResult.Updated, now)
+        assertEquals(0, report.ghcnhObservations)
+        assertEquals(12, report.wis2Observations)
+        assertEquals(ForecastObservationSource.WIS2, report.selectedObservationSource)
+        val text = report.sanitizedText("0.4.10", "arm64-v8a")
+        assertTrue(text.contains("M4 WIS2 observations: 12"))
+        assertTrue(text.contains("M4 observation source: WIS2"))
+        assertTrue(text.contains("M4 WIS2 issue: stage=WIS2_ACQUISITION"))
+        recorder.start()
+        val next = recorder.finish(ForecastRefreshResult.Unavailable, now)
+        assertEquals(0, next.wis2Observations)
+        assertEquals(null, next.selectedObservationSource)
+    }
 
     @Test
     fun noBackgroundCollectionAndResetOnRestart() {

@@ -13,6 +13,7 @@ import com.sl.meteoone.forecast.domain.ForecastDiagnosticTiming
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -40,20 +41,38 @@ internal fun createAndroidForecastRepository(context: Context): ForecastReposito
         verificationSamples = sampleSource,
         diagnostics = diagnostics,
     )
+    val historyStore = ForecastSnapshotDatabase.openVerificationHistory(appContext)
     val coordinator = productionM4VerificationEvidenceCoordinator(
-        historyStore = ForecastSnapshotDatabase.openVerificationHistory(appContext),
+        context = appContext,
+        historyStore = historyStore,
         observationStore = ForecastSnapshotDatabase.openVerificationObservations(appContext),
         diagnostics = diagnostics,
     )
+    val maintenance = M4VerificationMaintenance(coordinator)
+    val delegate = M1ForecastRefreshSource(weightedEngine)
     return DefaultForecastRepository(
         store = ForecastSnapshotDatabase.open(appContext),
         refreshSource = M4ForecastRefreshSource(
             coordinator = coordinator,
             sampleSource = sampleSource,
-            delegate = M1ForecastRefreshSource(weightedEngine),
+            delegate = delegate,
             diagnostics = diagnostics,
         ),
         diagnosticRecorder = diagnostics,
+        deliveredRunArchive = M4DeliveredRunArchive(historyStore),
+        foregroundSource = M4ForecastRefreshSource(
+            coordinator = M4VerificationEvidenceSource { coordinate, elevation, _, at ->
+                coordinator.prepareStoredSamples(coordinate, elevation, at)
+            },
+            sampleSource = sampleSource,
+            delegate = delegate,
+        ),
+        maintenance = maintenance,
+        busyForegroundSource = M4ForecastRefreshSource(
+            coordinator = M4VerificationEvidenceSource { _, _, _, _ -> emptyList() },
+            sampleSource = sampleSource,
+            delegate = delegate,
+        ),
     )
 }
 
@@ -75,6 +94,14 @@ internal fun interface ForecastRefreshSource {
         timeZoneId: String,
         generatedAt: Instant,
     ): ForecastRefreshSourceResult
+
+    suspend fun forecastMeasured(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+        generatedAt: Instant,
+        onTiming: (ForegroundRefreshStage, Long) -> Unit,
+    ): ForecastRefreshSourceResult = forecast(coordinate, elevationMeters, timeZoneId, generatedAt)
 
     suspend fun prepareForecast(
         coordinate: ForecastCoordinate,
@@ -178,6 +205,10 @@ internal class DefaultForecastRepository(
     },
     private val refreshMutex: Mutex = Mutex(),
     private val diagnosticRecorder: RefreshDiagnosticRecorder? = null,
+    private val foregroundSource: ForecastRefreshSource? = null,
+    private val maintenance: M4VerificationMaintenance? = null,
+    private val busyForegroundSource: ForecastRefreshSource? = null,
+    private val deliveredRunArchive: M4DeliveredRunArchive? = null,
 ) : ForecastRepository {
     private val freshnessRevision = MutableStateFlow(0L)
 
@@ -223,9 +254,21 @@ internal class DefaultForecastRepository(
         elevationMeters: Int?,
         timeZoneId: String,
     ): ForecastRefreshReceipt = try {
+        val started = System.nanoTime()
         refreshMutex.withLock {
+            val lockWait = elapsedMillis(started)
             withContext(ioDispatcher) {
-                refreshOnce(coordinate, elevationMeters, timeZoneId)
+                if (maintenance != null && foregroundSource != null) {
+                    // Establish the evidence boundary before choosing the issue timestamp.
+                    maintenance.tryExclusive {
+                        refreshOnce(coordinate, elevationMeters, timeZoneId, foregroundSource, lockWait)
+                    } ?: refreshOnce(
+                        coordinate, elevationMeters, timeZoneId,
+                        requireNotNull(busyForegroundSource), lockWait, evidenceBusy = true,
+                    )
+                } else {
+                    refreshOnce(coordinate, elevationMeters, timeZoneId, foregroundSource, lockWait)
+                }
             }
         }
     } catch (cancelled: CancellationException) {
@@ -238,7 +281,36 @@ internal class DefaultForecastRepository(
         freshnessRevision.update { revision -> revision + 1L }
     }
 
+    override suspend fun catchUpVerification(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+    ) {
+        val worker = maintenance ?: return
+        try {
+            withContext(ioDispatcher) {
+                worker.catchUp(coordinate, elevationMeters, timeZoneId, clock.instant())
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Historical catch-up must not invalidate a committed current forecast.
+        } catch (_: LinkageError) {
+        }
+    }
+
     override suspend fun diagnose(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+    ): ForecastDiagnosticReport? =
+        if (maintenance != null) {
+            maintenance.exclusive { diagnoseOnce(coordinate, elevationMeters, timeZoneId) }
+        } else {
+            diagnoseOnce(coordinate, elevationMeters, timeZoneId)
+        }
+
+    private suspend fun diagnoseOnce(
         coordinate: ForecastCoordinate,
         elevationMeters: Int?,
         timeZoneId: String,
@@ -272,16 +344,25 @@ internal class DefaultForecastRepository(
         coordinate: ForecastCoordinate,
         elevationMeters: Int?,
         timeZoneId: String,
-    ): ForecastRefreshReceipt =
-        when (
-            val result = refreshSource.forecast(
-                coordinate = coordinate,
-                elevationMeters = elevationMeters,
-                timeZoneId = timeZoneId,
-                generatedAt = clock.instant(),
-            )
-        ) {
+        measuredSource: ForecastRefreshSource? = null,
+        lockWait: Long = 0,
+        evidenceBusy: Boolean = false,
+    ): ForecastRefreshReceipt {
+        val timings = ConcurrentHashMap<ForegroundRefreshStage, Long>()
+        val source = measuredSource ?: refreshSource
+        val measuring = measuredSource != null
+        if (measuring) timings[ForegroundRefreshStage.LOCK_WAIT] = lockWait
+        val generatedAt = clock.instant()
+        val result = if (measuring) {
+            source.forecastMeasured(coordinate, elevationMeters, timeZoneId, generatedAt) { stage, ms ->
+                timings[stage] = ms.coerceIn(0L, 3_600_000L)
+            }
+        } else {
+            source.forecast(coordinate, elevationMeters, timeZoneId, generatedAt)
+        }
+        return when (result) {
             is ForecastRefreshSourceResult.Available -> {
+                val writeStarted = System.nanoTime()
                 store.replace(
                     coordinate = coordinate,
                     forecast = result.forecast,
@@ -293,6 +374,11 @@ internal class DefaultForecastRepository(
                         )
                     },
                 )
+                if (measuring) timings[ForegroundRefreshStage.CACHE_WRITE] = elapsedMillis(writeStarted)
+                deliveredRunArchive?.let { archive ->
+                    val capture = archive.capture(coordinate, result.sourceForecasts, clock.instant())
+                    diagnosticRecorder?.m4DeliveredRunResults(capture)
+                }
                 ForecastRefreshReceipt(
                     outcome = if (result.degraded) {
                         ForecastRefreshResult.UpdatedWithDegradation
@@ -300,9 +386,15 @@ internal class DefaultForecastRepository(
                         ForecastRefreshResult.Updated
                     },
                     generatedAt = result.forecast.generatedAt,
+                    foregroundTimingsMillis = timings.toMap(),
+                    foregroundEvidenceBusy = evidenceBusy,
                 )
             }
 
             ForecastRefreshSourceResult.Unavailable -> ForecastRefreshReceipt(ForecastRefreshResult.Unavailable)
         }
+    }
+
+    private fun elapsedMillis(started: Long): Long =
+        ((System.nanoTime() - started) / 1_000_000L).coerceIn(0L, 3_600_000L)
 }
