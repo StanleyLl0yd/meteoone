@@ -77,6 +77,7 @@ data class ForecastDiagnosticReport(
     val selectedObservationSource: ForecastObservationSource? = null,
     val m4DeliveredRunResults: ForecastM4DeliveredRunResults? = null,
     val m4IndividualRunResults: ForecastM4IndividualRunResults? = null,
+    val m4PublicationHints: Int? = null,
 ) {
     /** Strict field allowlist: no coordinates, station IDs, paths, URLs or network exceptions. */
     fun sanitizedText(version: String, abi: String): String = buildString {
@@ -107,6 +108,7 @@ data class ForecastDiagnosticReport(
         m4RunResults?.let {
             appendLine("M4 exact run results: acquired=${it.acquired} failed=${it.failed} retained=${it.retained} skipped=${it.skipped}")
         }
+        m4PublicationHints?.let { appendLine("M4 publication hints: $it") }
         m4IndividualRunResults?.let {
             appendLine("M4 individual run results: acquired=${it.acquired} failed=${it.failed} inserted=${it.inserted}")
         }
@@ -170,6 +172,7 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     private var runResults: ForecastM4RunResults? = null
     private var deliveredRunResults: ForecastM4DeliveredRunResults? = null
     private var individualRunResults: ForecastM4IndividualRunResults? = null
+    private var publicationHintCount: Int? = null
     private val timingsMillis = mutableMapOf<ForecastDiagnosticTiming, Long>()
 
     @Synchronized
@@ -220,6 +223,7 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
             m4RunResults = runResults,
             m4DeliveredRunResults = deliveredRunResults,
             m4IndividualRunResults = individualRunResults,
+            m4PublicationHints = publicationHintCount,
             m4FailureStage = m4CurrentStage.takeIf { preparationFailed },
             m4FailureKind = failureKind,
         )
@@ -298,6 +302,11 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     }
 
     @Synchronized
+    override fun m4PublicationHints(count: Int) {
+        if (active) publicationHintCount = count.coerceIn(0, 3)
+    }
+
+    @Synchronized
     override fun m4IndividualRunResults(acquired: Int, failed: Int, inserted: Int) {
         if (!active) return
         val safeAcquired = acquired.coerceIn(0, MAX_DIAGNOSTIC_COUNT)
@@ -350,6 +359,7 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
         runResults = null
         deliveredRunResults = null
         individualRunResults = null
+        publicationHintCount = null
         timingsMillis.clear()
     }
 }

@@ -156,6 +156,17 @@ class ExactRunForecastAcquirerTest {
     }
 
     @Test
+    fun individualHintCanAcquireDailyRunBeforeLegacyGuard() {
+        val source = RecordingSource()
+        val at = firstRun.plusSeconds(4 * 3600)
+        val acquirer = ExactRunForecastAcquirer(source, Clock.fixed(at, ZoneOffset.UTC))
+        val icon = ExactRunSourceIdentity(ForecastProvider.OPEN_METEO, ModelFamily.DWD_ICON, firstRun)
+        val result = acquirer.acquireIndividual(coordinate, null, "UTC", listOf(icon), at)
+        assertEquals(listOf(FailureKey(OpenMeteoModel.DWD_ICON_GLOBAL, firstRun)), source.calls)
+        assertEquals(1, result.forecasts.size)
+    }
+
+    @Test
     fun individualCyclesRejectInvalidRequestsBeforeNetworkWork() {
         val source = RecordingSource()
         val acquirer = ExactRunForecastAcquirer(source)
@@ -165,7 +176,6 @@ class ExactRunForecastAcquirerTest {
         for (identities in listOf(
             emptyList(),
             listOf(valid, valid),
-            listOf(valid.copy(modelRun = firstRun)),
             listOf(valid.copy(modelRun = capturedAt.plusSeconds(21600))),
             listOf(valid.copy(modelRun = valid.modelRun.plusSeconds(1))),
             listOf(valid.copy(provider = ForecastProvider.NOAA_NOMADS)),

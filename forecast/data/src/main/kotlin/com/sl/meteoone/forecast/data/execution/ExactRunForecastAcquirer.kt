@@ -117,9 +117,9 @@ class ExactRunForecastAcquirer internal constructor(
             val run = identity.modelRun
             identity.provider == ForecastProvider.OPEN_METEO &&
                 MODELS.any { it.modelFamily == identity.modelFamily } &&
-                run.nano == 0 && run.epochSecond % 21600L == 0L && run.epochSecond % 86400L != 0L &&
+                run.nano == 0 && run.epochSecond % 21600L == 0L &&
                 !run.isAfter(capturedAt) && !run.isBefore(oldestAllowedRun)
-        }) { "Individual acquisition requires bounded known-family non-00Z cycles" }
+        }) { "Individual acquisition requires bounded known-family six-hour cycles" }
         return fetchIdentities(coordinate, elevationMeters, timeZoneId, identities, capturedAt, stampReceipt = true)
     }
 

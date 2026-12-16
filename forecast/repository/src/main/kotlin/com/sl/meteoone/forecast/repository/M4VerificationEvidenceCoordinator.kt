@@ -25,6 +25,7 @@ import com.sl.meteoone.forecast.domain.NoOpForecastDiagnosticProbe
 import com.sl.meteoone.forecast.data.execution.ExactRunAcquisitionResult
 import com.sl.meteoone.forecast.data.execution.ExactRunSourceIdentity
 import com.sl.meteoone.forecast.data.execution.ExactRunForecastAcquirer
+import com.sl.meteoone.forecast.data.execution.OpenMeteoPublicationHints
 import com.sl.meteoone.forecast.verification.VerificationWeightSampleSource
 import com.sl.meteoone.verification.data.ghcnh.GHCNH_SOURCE_ID
 import com.sl.meteoone.verification.data.ghcnh.GhcnhDiagnosticIssue
@@ -96,6 +97,10 @@ internal fun interface M4IndividualRunSource {
     ): ExactRunAcquisitionResult
 }
 
+internal fun interface M4PublicationHintSource {
+    suspend fun latest(evaluatedAt: Instant): Map<ModelFamily, Instant>
+}
+
 internal fun interface M4StationCandidateSource {
     fun candidates(
         coordinate: ForecastCoordinate,
@@ -143,10 +148,13 @@ internal class M4VerificationEvidenceCoordinator(
     private val diagnostics: ForecastDiagnosticProbe = NoOpForecastDiagnosticProbe,
     private val wis2Source: M4FreshObservationSource? = null,
     private val individualRunSource: M4IndividualRunSource? = null,
+    private val publicationHintSource: M4PublicationHintSource? = null,
 ) : M4VerificationEvidenceSource {
     private var attemptCoordinate: ForecastCoordinate? = null
     private val lastAttempts = mutableMapOf<Instant, Instant>()
     private val lastIndividualAttempts = mutableMapOf<ExactRunSourceIdentity, Instant>()
+    private var lastPublicationHintAttempt: Instant? = null
+    private var publicationHints = emptyMap<ModelFamily, Instant>()
     private var lastWis2Attempt: Triple<ForecastCoordinate, Int?, Instant>? = null
 
     suspend fun prepareStoredSamples(
@@ -210,7 +218,9 @@ internal class M4VerificationEvidenceCoordinator(
             identity.modelRun.isBefore(evaluatedAt.minus(M4_RECENT_CYCLE_LOOKBACK)) || attemptedAt.isAfter(evaluatedAt)
         }
         val individualRuns = individualRunSource?.let {
-            planIndividualRuns(history, coordinate, elevationMeters, timeZoneId, evaluatedAt, lastIndividualAttempts)
+            val hints = refreshPublicationHints(evaluatedAt)
+            diagnostics.m4PublicationHints(hints.size)
+            planIndividualRuns(history, coordinate, elevationMeters, timeZoneId, evaluatedAt, lastIndividualAttempts, hints)
         }.orEmpty()
         if (individualRuns.isNotEmpty()) {
             diagnostics.m4RunAcquisition(true)
@@ -314,6 +324,27 @@ internal class M4VerificationEvidenceCoordinator(
         return AcquiredEvidence(history, observations)
     }
 
+    private suspend fun refreshPublicationHints(evaluatedAt: Instant): Map<ModelFamily, Instant> {
+        val source = publicationHintSource ?: return emptyMap()
+        lastPublicationHintAttempt?.let { at ->
+            if (!evaluatedAt.isBefore(at) && evaluatedAt.isBefore(at.plus(M4_RETRY_COOLDOWN))) return publicationHints
+        }
+        lastPublicationHintAttempt = evaluatedAt
+        publicationHints = try {
+            source.latest(evaluatedAt).filter { (family, run) ->
+                family in M4_MODEL_FAMILIES && run.nano == 0 && run.epochSecond % 21600L == 0L &&
+                    !run.isAfter(evaluatedAt) && !run.isBefore(evaluatedAt.minus(Duration.ofHours(24)))
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyMap()
+        } catch (_: LinkageError) {
+            emptyMap()
+        }
+        return publicationHints
+    }
+
     override suspend fun prepareSamples(
         coordinate: ForecastCoordinate,
         elevationMeters: Int?,
@@ -338,7 +369,7 @@ internal class M4VerificationEvidenceCoordinator(
         }
         currentCoroutineContext().ensureActive()
         diagnostics.m4Stage(M4DiagnosticStage.SAMPLE_MATCHING)
-        val samples = history.filter { it.isDailyWeightCapture() }.flatMap { run ->
+        val samples = history.filter { it.isDailyWeightCapture() && !it.firstCapturedAt.isAfter(evaluatedAt) }.flatMap { run ->
             currentCoroutineContext().ensureActive()
             sampleProducer.produce(
                 forecast = run,
@@ -617,6 +648,7 @@ internal fun productionM4VerificationEvidenceCoordinator(
     diagnostics: ForecastDiagnosticProbe = NoOpForecastDiagnosticProbe,
 ): M4VerificationEvidenceCoordinator {
     val exactRuns = ExactRunForecastAcquirer.default()
+    val publicationHints = OpenMeteoPublicationHints.default()
     val onObservationIssue: (GhcnhDiagnosticIssue) -> Unit = { issue ->
         diagnostics.m4ObservationIssue(issue.toForecastDiagnostic())
     }
@@ -641,6 +673,7 @@ internal fun productionM4VerificationEvidenceCoordinator(
             val coroutine = currentCoroutineContext()
             wis2.acquire(wis2Catalog, coordinate, elevation, start, end, stored) { coroutine.ensureActive() }
         },
+        publicationHintSource = M4PublicationHintSource { at -> publicationHints.latest(at) },
         individualRunSource = M4IndividualRunSource { coordinate, elevation, timeZoneId, identities, capturedAt ->
             exactRuns.acquireIndividual(coordinate, elevation, timeZoneId, identities, capturedAt)
         },
@@ -754,6 +787,7 @@ private fun planIndividualRuns(
     timeZoneId: String,
     evaluatedAt: Instant,
     attempts: Map<ExactRunSourceIdentity, Instant>,
+    publicationHints: Map<ModelFamily, Instant>,
 ): List<ExactRunSourceIdentity> {
     val cutoff = evaluatedAt.minus(M4_RECENT_CYCLE_LOOKBACK)
     val existing = history.filter { it.provider == ForecastProvider.OPEN_METEO }
@@ -765,15 +799,18 @@ private fun planIndividualRuns(
             ModelFamily.NOAA_GFS -> ForecastProvider.NOAA_NOMADS
             else -> return@mapNotNull null
         }
-        val latest = history.asSequence().filter {
+        val observed = history.asSequence().filter {
             it.modelFamily == family && (it.provider == ForecastProvider.OPEN_METEO || it.provider == directProvider) &&
                 it.coordinate == coordinate && it.elevationMeters == elevationMeters && it.timeZoneId == timeZoneId &&
                 !it.firstCapturedAt.isAfter(evaluatedAt) && !it.modelRun.isAfter(evaluatedAt) &&
                 it.modelRun.nano == 0 && it.modelRun.epochSecond % 21600L == 0L
-        }.maxOfOrNull { it.modelRun } ?: return@mapNotNull null
+        }.maxOfOrNull { it.modelRun }
+        val hint = publicationHints[family]
+        val latest = listOfNotNull(observed, hint).maxOrNull() ?: return@mapNotNull null
         generateSequence(latest) { it.minus(M4_CYCLE_INTERVAL) }
             .takeWhile { !it.isBefore(cutoff) }
-            .filter { it.epochSecond % 86400L != 0L }
+            .filter { run -> run.epochSecond % 86400L != 0L ||
+                (run == hint && evaluatedAt.isBefore(run.plus(M4_PUBLICATION_GUARD))) }
             .map { ExactRunSourceIdentity(ForecastProvider.OPEN_METEO, family, it) }
             .filter { it !in existing }
             .filter { identity ->

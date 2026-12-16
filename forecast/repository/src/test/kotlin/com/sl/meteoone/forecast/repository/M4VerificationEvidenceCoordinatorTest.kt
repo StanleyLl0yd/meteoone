@@ -232,6 +232,61 @@ class M4VerificationEvidenceCoordinatorTest {
     }
 
     @Test
+    fun metadataAllowsEarlyDailyCaptureWithoutDuplicateOrFutureWeightEvidence() = runBlocking {
+        val run = Instant.parse("2026-09-21T00:00:00Z")
+        val at = run.plus(Duration.ofHours(5))
+        val history = FakeHistoryStore()
+        val observations = FakeObservationStore(listOf(
+            StoredVerificationObservationSeries(
+                station, listOf(surface(station, at.minusSeconds(60))), emptyList(),
+            ),
+        ))
+        val producer = RecordingSampleProducer()
+        val requested = mutableListOf<ExactRunSourceIdentity>()
+        val daily = mutableListOf<Instant>()
+        var metadataCalls = 0
+        val recorder = RefreshDiagnosticRecorder()
+        val coordinator = M4VerificationEvidenceCoordinator(
+            historyStore = history,
+            observationStore = observations,
+            exactRunSource = M4ExactRunSource { _, _, _, runs, _, _ ->
+                daily += runs
+                ExactRunAcquisitionResult(emptyList(), emptyList())
+            },
+            stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> error("Stored station sufficient") },
+            observationSource = M4ObservationSource { _, _, _ -> error("Stored observations fresh") },
+            sampleProducer = producer,
+            diagnostics = recorder,
+            publicationHintSource = M4PublicationHintSource {
+                metadataCalls++
+                mapOf(ModelFamily.DWD_ICON to run)
+            },
+            individualRunSource = M4IndividualRunSource { _, _, _, identities, capturedAt ->
+                requested += identities
+                ExactRunAcquisitionResult(
+                    identities.map { sourceForecast(it.modelFamily, it.modelRun, capturedAt.plusSeconds(1)) },
+                    emptyList(),
+                )
+            },
+        )
+        recorder.start()
+        coordinator.prepareSamples(coordinate, 12, "Europe/Moscow", at)
+        val report = recorder.finish(ForecastRefreshResult.Updated, at.plusSeconds(2))
+        val identity = ExactRunSourceIdentity(ForecastProvider.OPEN_METEO, ModelFamily.DWD_ICON, run)
+        assertEquals(listOf(identity), requested)
+        assertTrue(run !in daily)
+        assertEquals(1, report.m4PublicationHints)
+        assertEquals(ForecastM4IndividualRunResults(1, 0, 1), report.m4IndividualRunResults)
+        assertEquals(emptyList(), producer.producedForecasts)
+        coordinator.prepareStoredSamples(coordinate, 12, at.plusSeconds(2))
+        assertEquals(listOf(run), producer.producedForecasts.map { it.modelRun })
+
+        coordinator.catchUp(coordinate, 12, "Europe/Moscow", at.plusSeconds(60))
+        assertEquals(1, metadataCalls)
+        assertEquals(1, requested.count { it == identity })
+    }
+
+    @Test
     fun observedFamiliesScheduleDifferentCyclesWithinSharedBudgetAndKeepWeightEvidenceSeparate() = runBlocking {
         val gfsRun = evaluatedAt.minus(Duration.ofHours(6))
         val ifsRun = evaluatedAt.minus(Duration.ofHours(18))
