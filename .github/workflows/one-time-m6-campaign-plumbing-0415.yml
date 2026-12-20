@@ -39,6 +39,7 @@ jobs:
           python3 -m unittest discover -s scripts/tests -p test_network_security_config.py -v
           install -D app/src/main/res/xml/network_security_config.xml forecast/repository/src/androidTest/res/xml/network_security_config.xml
           install -D app/src/main/res/raw/harica_tls_rsa_root_ca_2021.pem forecast/repository/src/androidTest/res/raw/harica_tls_rsa_root_ca_2021.pem
+          install -D app/src/main/res/raw/harica_tls_ecc_root_ca_2021.pem forecast/repository/src/androidTest/res/raw/harica_tls_ecc_root_ca_2021.pem
           android sdk install platforms/android-37.1 build-tools/37.0.0
           bash -n research/grib_decoder_candidates/one_time_m6_campaign_plumbing.sh
           ./gradlew --no-daemon --stacktrace :forecast:repository:assembleDebugAndroidTest
