@@ -12,11 +12,16 @@ android {
 
     defaultConfig {
         minSdk = 26
+        testInstrumentationRunner = "com.sl.meteoone.forecast.repository.ProspectiveCampaignCaptureInstrumentation"
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs { keepDebugSymbols += "**/*.so" }
     }
 
     testOptions {

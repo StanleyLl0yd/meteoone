@@ -1,0 +1,108 @@
+name: M6 isolated campaign plumbing probe Android ARM64
+on:
+  push:
+    branches: [probe/m6-campaign-plumbing-0415]
+    paths:
+      - .github/workflows/one-time-m6-campaign-plumbing-0415.yml
+      - research/grib_decoder_candidates/one_time_m6_campaign_plumbing.sh
+      - forecast/repository/src/androidTest/**
+      - forecast/repository/build.gradle.kts
+permissions: {}
+jobs:
+  assemble-probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          cmdline-tools-version: 15859902
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c
+        with:
+          cache-provider: basic
+          cache-read-only: true
+          validate-wrappers: true
+      - name: Assemble the live HTTPS test-only APK
+        run: |
+          set -euo pipefail
+          python3 scripts/verify_ci_supply_chain.py
+          python3 scripts/verify_forecast_data_native_bundle.py
+          python3 -m unittest discover -s scripts/tests -p test_network_security_config.py -v
+          install -D app/src/main/res/xml/network_security_config.xml forecast/repository/src/androidTest/res/xml/network_security_config.xml
+          install -D app/src/main/res/raw/harica_tls_rsa_root_ca_2021.pem forecast/repository/src/androidTest/res/raw/harica_tls_rsa_root_ca_2021.pem
+          android sdk install platforms/android-37.1 build-tools/37.0.0
+          bash -n research/grib_decoder_candidates/one_time_m6_campaign_plumbing.sh
+          ./gradlew --no-daemon --stacktrace :forecast:repository:assembleDebugAndroidTest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: refresh-native-arm64-test-apk
+          path: forecast/repository/build/outputs/apk/androidTest/debug/*.apk
+          if-no-files-found: error
+          retention-days: 1
+  native-android:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    needs: assemble-probe
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: refresh-native-arm64-test-apk
+          path: ${{ runner.temp }}/refresh-probe-apk
+      - name: Set up ADB via the runner package manager
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends adb
+      - name: Capture non-campaign ordinary forecast publications on native ARM64 Android
+        run: |
+          set -euo pipefail
+          date -u +%Y-%m-%dT%H:%M:%SZ > "$RUNNER_TEMP/probe-start"
+          bash research/grib_decoder_candidates/one_time_m6_campaign_plumbing.sh
+      - name: Validate isolated capture plumbing only (never score)
+        run: |
+          set -euo pipefail
+          python3 -m unittest research.forecast_benchmark.tests.test_campaign -v
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import json, sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+          from research.forecast_benchmark.campaign import CAPTURE_LIMIT, parse_probe
+          from research.forecast_benchmark.prospective import digest, read_bounded_file, utc
+          root = Path(sys.argv[1])
+          data = read_bounded_file(root / "prospective-capture.json", CAPTURE_LIMIT)
+          results = parse_probe(json.loads(data), utc((root / "probe-start").read_text().strip()),
+                                datetime.now(timezone.utc))
+          summary = {
+              "capture_sha256": digest(data), "kind": "NON_CAMPAIGN_PLUMBING_PROBE",
+              "grids": [{"id": item.grid, "outcome": item.outcome,
+                         "observed_previews": sum(p.preliminary for p in item.publications),
+                         "final": item.final is not None} for item in results],
+          }
+          (root / "prospective-manifest.json").write_text(json.dumps(summary, indent=2) + "\n")
+          print(json.dumps(summary))
+          if not any(item.final is not None for item in results):
+              raise SystemExit("No receipt-matched final forecast; plumbing not validated")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: m6-campaign-plumbing-probe
+          path: |
+            ${{ runner.temp }}/prospective-capture.json
+            ${{ runner.temp }}/prospective-manifest.json
+          if-no-files-found: error
+          retention-days: 7
