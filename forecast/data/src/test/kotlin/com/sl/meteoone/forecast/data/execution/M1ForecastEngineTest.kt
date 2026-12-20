@@ -131,6 +131,55 @@ class M1ForecastEngineTest {
     }
 
     @Test
+    fun fullHorizonPreviewDoesNotWaitForSlowOfficialGroup() = runBlocking {
+        val underlying = FakeForecastSourceExecutor()
+        val preview = CountDownLatch(1)
+        val executor = object : ForecastSourceExecutor by underlying {
+            override fun noaa(
+                modelRun: Instant, forecastHour: Int, coordinate: ForecastCoordinate,
+                location: ForecastLocation, generatedAt: Instant,
+            ): SourceForecast {
+                check(preview.await(5, TimeUnit.SECONDS)) { "Preview waited for the official group" }
+                return underlying.noaa(modelRun, forecastHour, coordinate, location, generatedAt)
+            }
+        }
+        val revisions = mutableListOf<M1ForecastEngineResult.Available>()
+        val prepared = M1ForecastEngine(executor).prepareForecast(
+            ForecastCoordinate(location.latitude, location.longitude),
+            location.elevationMeters, location.timeZoneId, generatedAt,
+            onPartial = { fuse ->
+                val result = assertIs<M1ForecastEngineResult.Available>(fuse())
+                assertEquals(72, result.forecast.hourly.size)
+                revisions += result
+                preview.countDown()
+            },
+        )
+        assertTrue(revisions.isNotEmpty())
+        assertTrue(revisions.first().successfulSources.all { it.provider == ForecastProvider.OPEN_METEO })
+        val final = assertIs<M1ForecastEngineResult.Available>(prepared())
+        assertEquals(6, final.successfulSources.size)
+        assertEquals(emptyList(), final.failedSources)
+    }
+
+    @Test
+    fun cancellingSourceCancelsProgressiveAcquisition() = runBlocking {
+        val underlying = FakeForecastSourceExecutor()
+        val executor = object : ForecastSourceExecutor by underlying {
+            override fun openMeteo(
+                model: OpenMeteoModel, coordinate: ForecastCoordinate,
+                location: ForecastLocation, generatedAt: Instant,
+            ): SourceForecast = throw kotlinx.coroutines.CancellationException("test cancellation")
+        }
+        assertFailsWith<kotlinx.coroutines.CancellationException> {
+            M1ForecastEngine(executor).prepareForecast(
+                ForecastCoordinate(location.latitude, location.longitude),
+                location.elevationMeters, location.timeZoneId, generatedAt,
+                onPartial = { error("No full-horizon source completed") },
+            )
+        }
+    }
+
+    @Test
     fun dwdMissingCyclesUseAtMostTwoPreviousRunsWithoutChangingValidTime() {
         val executor = FakeForecastSourceExecutor(dwdHttpFailures = listOf(404, 404))
         val available = assertIs<M1ForecastEngineResult.Available>(

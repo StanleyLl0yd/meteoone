@@ -49,7 +49,11 @@ import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
 
 private const val DWD_PREVIOUS_CYCLE_LIMIT = 2
@@ -343,12 +347,15 @@ class M1ForecastEngine internal constructor(
      * Acquires independent forecast data before returning a deferred fusion step.
      * The caller may prepare verification evidence concurrently; fusion must be
      * invoked only after that evidence is ready. Native decodes remain sequential.
+     * An optional progress consumer receives deferred, canonical partial fusion steps;
+     * a step is offered only after a full-horizon baseline is present.
      */
     suspend fun prepareForecast(
         coordinate: ForecastCoordinate,
         elevationMeters: Int?,
         timeZoneId: String,
         generatedAt: Instant,
+        onPartial: (suspend (() -> M1ForecastEngineResult) -> Unit)? = null,
     ): () -> M1ForecastEngineResult = coroutineScope {
         val location = ForecastLocation(
             latitude = coordinate.latitude,
@@ -358,13 +365,41 @@ class M1ForecastEngine internal constructor(
         )
         val attempts = planAttempts(location, generatedAt)
         val started = System.nanoTime()
-        val official = async(Dispatchers.IO) {
-            attempts.filter { it.provider != ForecastProvider.OPEN_METEO }.map { execute(it, started) }
+        val completions = Channel<ForecastSourceResult>(attempts.size)
+        val groups = attempts.groupBy { it.provider == ForecastProvider.OPEN_METEO }
+        val acquisitionScope = this
+        groups.values.forEach { group ->
+            launch(Dispatchers.IO) {
+                try {
+                    for (source in group) {
+                        currentCoroutineContext().ensureActive()
+                        val result = execute(source, started)
+                        currentCoroutineContext().ensureActive()
+                        completions.send(result)
+                    }
+                } catch (cancelled: CancellationException) {
+                    acquisitionScope.cancel(cancelled)
+                    throw cancelled
+                }
+            }
         }
-        val openMeteo = async(Dispatchers.IO) {
-            attempts.filter { it.provider == ForecastProvider.OPEN_METEO }.map { execute(it, started) }
+        val byIdentity = mutableMapOf<ForecastSourceIdentity, ForecastSourceResult>()
+        var lastIdentities = emptySet<ForecastSourceIdentity>()
+        repeat(attempts.size) {
+            val result = completions.receive()
+            byIdentity[result.identity] = result
+            if (onPartial != null && byIdentity.size < attempts.size) {
+                val partial = attempts.mapNotNull { byIdentity[ForecastSourceIdentity(it.provider, it.family)] }
+                val successful = partial.filterIsInstance<ForecastSourceResult.Success>()
+                val baseline = successful.firstOrNull { it.identity.provider == ForecastProvider.OPEN_METEO }?.forecast
+                val identities = successful.map { it.identity }.toSet()
+                if (baseline != null && isFullHorizon(baseline) && identities != lastIdentities) {
+                    lastIdentities = identities
+                    currentCoroutineContext().ensureActive()
+                    onPartial { combine(partial) }
+                }
+            }
         }
-        val byIdentity = (official.await() + openMeteo.await()).associateBy { it.identity }
         val results = attempts.map { byIdentity.getValue(ForecastSourceIdentity(it.provider, it.family)) }
         val combinePrepared: () -> M1ForecastEngineResult = { combine(results) }
         combinePrepared
@@ -453,6 +488,12 @@ class M1ForecastEngine internal constructor(
             },
         )
     }
+
+    private fun isFullHorizon(forecast: SourceForecast): Boolean =
+        forecast.hourly.size == FORECAST_HORIZON_HOURS &&
+            forecast.hourly.zipWithNext().all { (previous, next) ->
+                Duration.between(previous.time, next.time) == FORECAST_HOURLY_CADENCE
+            }
 
     private fun combine(results: List<ForecastSourceResult>): M1ForecastEngineResult {
         val baseline = results
