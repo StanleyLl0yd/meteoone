@@ -6,9 +6,12 @@ import com.sl.meteoone.core.database.ForecastSnapshotStore
 import com.sl.meteoone.core.database.StoredForecastSourceIdentity
 import com.sl.meteoone.core.model.ForecastCoordinate
 import com.sl.meteoone.core.model.FusedForecast
+import com.sl.meteoone.core.model.ForecastProvider
+import com.sl.meteoone.core.model.ModelFamily
 import com.sl.meteoone.core.model.SourceForecast
 import com.sl.meteoone.forecast.data.execution.M1ForecastEngine
 import com.sl.meteoone.forecast.data.execution.M1ForecastEngineResult
+import com.sl.meteoone.forecast.domain.FORECAST_HORIZON_HOURS
 import com.sl.meteoone.forecast.domain.ForecastDiagnosticTiming
 import java.time.Clock
 import java.time.Duration
@@ -435,13 +438,19 @@ internal class DefaultForecastRepository(
         val hadUsableCache = if (measuring && store.supportsPublications) {
             cached != null && freshnessPolicy.classify(cached.forecast, generatedAt) != ForecastFreshness.EXPIRED
         } else null
-        val allowPreview = hadUsableCache == false || cached?.publication?.preliminary == true
+        val allowPreview = measuring && store.supportsPublications
+        var warmPreviewPublished = false
         val acquisitionStarted = System.nanoTime()
         val result = if (allowPreview) {
             source.forecastProgressively(coordinate, elevationMeters, timeZoneId, generatedAt, onTiming) { partial ->
+                if (hadUsableCache == true && (warmPreviewPublished || !hasCompleteNormalizedFamilies(partial))) {
+                    return@forecastProgressively
+                }
                 try {
-                    publish(partial, true)
-                    timings.putIfAbsent(ForegroundRefreshStage.FIRST_USABLE_PUBLICATION, elapsedMillis(acquisitionStarted))
+                    if (publish(partial, true) != null) {
+                        warmPreviewPublished = hadUsableCache == true
+                        timings.putIfAbsent(ForegroundRefreshStage.FIRST_USABLE_PUBLICATION, elapsedMillis(acquisitionStarted))
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -459,7 +468,7 @@ internal class DefaultForecastRepository(
                 val publication = publish(result, false)
                 if (measuring) {
                     timings[ForegroundRefreshStage.CACHE_WRITE] = elapsedMillis(writeStarted)
-                    if (hadUsableCache == false) {
+                    if (hadUsableCache != null) {
                         timings.putIfAbsent(ForegroundRefreshStage.FIRST_USABLE_PUBLICATION, elapsedMillis(acquisitionStarted))
                     }
                 }
@@ -487,6 +496,16 @@ internal class DefaultForecastRepository(
 
             ForecastRefreshSourceResult.Unavailable -> ForecastRefreshReceipt(ForecastRefreshResult.Unavailable)
         }
+    }
+
+    private fun hasCompleteNormalizedFamilies(value: ForecastRefreshSourceResult.Available): Boolean {
+        val horizon = value.forecast.hourly.map { it.weather.time }
+        if (horizon.size != FORECAST_HORIZON_HOURS) return false
+        val completeFamilies = value.sourceForecasts
+            .filter { it.origin.provider == ForecastProvider.OPEN_METEO && it.hourly.map { point -> point.time } == horizon }
+            .map { it.origin.modelFamily }
+            .toSet()
+        return completeFamilies.containsAll(setOf(ModelFamily.NOAA_GFS, ModelFamily.ECMWF_IFS, ModelFamily.DWD_ICON))
     }
 
     private fun elapsedMillis(started: Long): Long =
