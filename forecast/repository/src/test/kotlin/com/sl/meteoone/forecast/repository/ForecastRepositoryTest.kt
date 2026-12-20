@@ -83,7 +83,7 @@ class ForecastRepositoryTest {
     }
 
     @Test
-    fun preliminaryPublicationIsVisibleBeforeFinalAndNotUsedToReplaceUsableCache() = runBlocking {
+    fun oneFamilyPreliminaryIsVisibleWithoutCacheButPreservesUsableCache() = runBlocking {
         val preview = available(forecast(temperatureC = 8.0))
         val final = available(forecast(temperatureC = 12.0))
         for (initial in listOf(null, forecast(temperatureC = 3.0))) {
@@ -96,8 +96,8 @@ class ForecastRepositoryTest {
                     onPartial: suspend (ForecastRefreshSourceResult.Available) -> Unit,
                 ): ForecastRefreshSourceResult {
                     onPartial(preview)
-                    assertEquals(true, store.read(coordinate)?.publication?.preliminary)
-                    assertEquals(preview.forecast, store.read(coordinate)?.forecast)
+                    assertEquals(if (initial == null) true else null, store.read(coordinate)?.publication?.preliminary)
+                    assertEquals(initial ?: preview.forecast, store.read(coordinate)?.forecast)
                     return final
                 }
             }
@@ -108,6 +108,45 @@ class ForecastRepositoryTest {
             assertEquals(final.forecast, store.read(coordinate)?.forecast)
             assertEquals(if (initial == null) listOf(true, false) else listOf(false), store.publications)
         }
+    }
+
+    @Test
+    fun warmCachePublishesOneCompleteNormalizedPreviewBeforeOfficialCompletion() = runBlocking {
+        val old = forecast(temperatureC = 3.0, horizonHours = 72)
+        val store = FakeStore(initial = old, versioned = true)
+        val warm = forecast(temperatureC = 8.0, horizonHours = 72)
+        val normalized = listOf(ModelFamily.NOAA_GFS, ModelFamily.ECMWF_IFS, ModelFamily.DWD_ICON).map {
+            sourceForecast(ForecastProvider.OPEN_METEO, it, 8.0, horizonHours = 72)
+        }
+        val final = available(forecast(temperatureC = 12.0, horizonHours = 72), normalized)
+        val source = object : ForecastRefreshSource {
+            override suspend fun forecast(coordinate: ForecastCoordinate, elevationMeters: Int?, timeZoneId: String, generatedAt: Instant) = final
+            override suspend fun forecastProgressively(
+                coordinate: ForecastCoordinate, elevationMeters: Int?, timeZoneId: String, generatedAt: Instant,
+                onTiming: (ForegroundRefreshStage, Long) -> Unit,
+                onPartial: suspend (ForecastRefreshSourceResult.Available) -> Unit,
+            ): ForecastRefreshSourceResult {
+                onPartial(available(warm, normalized.take(2)))
+                assertEquals(old, store.read(coordinate)?.forecast)
+                onPartial(available(warm, normalized.take(2) + sourceForecast(ForecastProvider.OPEN_METEO, ModelFamily.DWD_ICON, 8.0)))
+                assertEquals(old, store.read(coordinate)?.forecast)
+                onPartial(available(warm, normalized))
+                val published = requireNotNull(store.read(coordinate))
+                assertEquals(warm, published.forecast)
+                assertEquals(true, published.publication?.preliminary)
+                assertEquals(normalized, published.sourceForecasts)
+                onPartial(available(warm, normalized + sourceForecast(ForecastProvider.NOAA_NOMADS, ModelFamily.NOAA_GFS, 8.0)))
+                assertEquals(listOf(true), store.publications)
+                return final
+            }
+        }
+        val repo = DefaultForecastRepository(store, source, clock = clock, foregroundSource = source)
+        val receipt = repo.refreshWithReceipt(coordinate, null, "UTC")
+        assertEquals(ForecastRefreshResult.Updated, receipt.outcome)
+        assertEquals(true, receipt.hadUsableCache)
+        assertTrue(ForegroundRefreshStage.FIRST_USABLE_PUBLICATION in receipt.foregroundTimingsMillis)
+        assertEquals(listOf(true, false), store.publications)
+        assertEquals(final.forecast, store.read(coordinate)?.forecast)
     }
 
     @Test
@@ -710,6 +749,7 @@ class ForecastRepositoryTest {
         provider: ForecastProvider,
         modelFamily: ModelFamily,
         temperatureC: Double,
+        horizonHours: Long = 1,
     ): SourceForecast = SourceForecast(
         origin = ForecastOrigin(
             provider = provider,
@@ -718,7 +758,7 @@ class ForecastRepositoryTest {
             generatedAt = generatedAt,
         ),
         location = location(),
-        hourly = listOf(hourly(generatedAt.plus(Duration.ofHours(1)), temperatureC)),
+        hourly = (1L..horizonHours).map { hour -> hourly(generatedAt.plus(Duration.ofHours(hour)), temperatureC) },
     )
 
     private fun location() = ForecastLocation(
