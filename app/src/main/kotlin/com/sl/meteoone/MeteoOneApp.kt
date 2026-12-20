@@ -87,6 +87,7 @@ internal fun MeteoOneApp(
     var diagnosticReport by remember { mutableStateOf<ForecastDiagnosticReport?>(null) }
     val foregroundTracker = remember { ForegroundRefreshTracker() }
     var foregroundTiming by remember { mutableStateOf<ForegroundRefreshTiming?>(null) }
+    var cacheCompositionMillis by remember { mutableStateOf<Long?>(null) }
 
     fun recordForegroundTiming(timing: ForegroundRefreshTiming?) {
         if (timing != null) foregroundTiming = timing
@@ -120,7 +121,7 @@ internal fun MeteoOneApp(
         foregroundTracker.cancel()
         foregroundTiming = null
         if (load is CacheLoadState.Loaded) {
-            foregroundTracker.start(load.cache?.forecast?.generatedAt)
+            foregroundTracker.start(load.cache?.forecast?.generatedAt, load.cache?.freshness?.let { it != ForecastFreshness.EXPIRED } == true)
         }
         operation = ForecastOperation.Refreshing
         scope.launch {
@@ -137,6 +138,7 @@ internal fun MeteoOneApp(
                     },
                     receipt.foregroundTimingsMillis,
                     receipt.foregroundEvidenceBusy,
+                    receipt.publicationSequence,
                 ))
                 operation = ForecastOperation.RefreshFinished(receipt.outcome)
                 if (receipt.generatedAt != null) {
@@ -293,12 +295,13 @@ internal fun MeteoOneApp(
                                 repository = repository,
                                 operation = operation,
                                 onRefresh = { load -> refresh(target, load) },
-                                onSnapshotObserved = { generatedAt ->
-                                    recordForegroundTiming(foregroundTracker.snapshotObserved(generatedAt))
+                                onSnapshotObserved = { snapshot ->
+                                    recordForegroundTiming(foregroundTracker.snapshotObserved(snapshot.forecast.generatedAt, snapshot.publicationSequence))
                                 },
-                                onSnapshotComposed = { generatedAt ->
-                                    recordForegroundTiming(foregroundTracker.snapshotComposed(generatedAt))
+                                onSnapshotComposed = { snapshot ->
+                                    recordForegroundTiming(foregroundTracker.snapshotComposed(snapshot.forecast.generatedAt, snapshot.publicationSequence))
                                 },
+                                onCacheComposed = { cacheCompositionMillis = it },
                                 onUseLocation = ::chooseCurrentApproximateLocation,
                             )
                         }
@@ -326,7 +329,11 @@ internal fun MeteoOneApp(
                             diagnosticRunning = diagnosticRunning,
                             diagnosticReport = diagnosticReport,
                             foregroundTiming = foregroundTiming,
-                            readPassiveReport = repository::passiveReport,
+                            readPassiveReport = {
+                                repository.passiveReport() + (cacheCompositionMillis?.let {
+                                    "Timing CACHE_SCREEN_COMPOSED: $it ms (forecast screen entry)\n"
+                                } ?: "")
+                            },
                             onRunDiagnostics = {
                                 diagnosticTarget?.let(::runDiagnostics)
                             },
@@ -377,19 +384,25 @@ private fun TargetForecastContent(
     repository: ForecastRepository,
     operation: ForecastOperation,
     onRefresh: (CacheLoadState) -> Unit,
-    onSnapshotObserved: (Instant) -> Unit,
-    onSnapshotComposed: (Instant) -> Unit,
+    onSnapshotObserved: (ForecastCacheState) -> Unit,
+    onSnapshotComposed: (ForecastCacheState) -> Unit,
+    onCacheComposed: (Long) -> Unit,
     onUseLocation: () -> Unit,
 ) {
+    val cacheStarted = remember(target.coordinate) { System.nanoTime() }
+    var initialCache by remember(target.coordinate) { mutableStateOf(false) }
+    var cacheMeasured by remember(target.coordinate) { mutableStateOf(false) }
     val cacheLoad by produceState<CacheLoadState>(
         initialValue = CacheLoadState.Loading,
         key1 = repository,
         key2 = target.coordinate,
     ) {
+        value = CacheLoadState.Loading
         try {
             repository.observe(target.coordinate).collect { state ->
+                if (value is CacheLoadState.Loading) initialCache = state != null && state.freshness != ForecastFreshness.EXPIRED && !operation.isBusy
                 value = CacheLoadState.Loaded(state)
-                state?.forecast?.generatedAt?.let(onSnapshotObserved)
+                state?.let(onSnapshotObserved)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -464,7 +477,13 @@ private fun TargetForecastContent(
                         cache = cache,
                         timeZoneId = target.timeZoneId,
                     )
-                    SideEffect { onSnapshotComposed(cache.forecast.generatedAt) }
+                    SideEffect {
+                        onSnapshotComposed(cache)
+                        if (initialCache && !cacheMeasured) {
+                            cacheMeasured = true
+                            onCacheComposed((System.nanoTime() - cacheStarted) / 1_000_000L)
+                        }
+                    }
                 }
             }
         }
@@ -645,6 +664,11 @@ private fun ForecastFreshnessCard(
         contentColor = contentColor,
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
+            if (cache.preliminary) {
+                Text(stringResource(R.string.forecast_preliminary), fontWeight = FontWeight.SemiBold)
+                Text(cache.sourceForecasts.map { "${it.origin.modelFamily.name}/${it.origin.provider.name}" }.joinToString(", "),
+                    style = MaterialTheme.typography.bodySmall)
+            }
             Text(
                 text = freshnessText,
                 style = MaterialTheme.typography.titleSmall,

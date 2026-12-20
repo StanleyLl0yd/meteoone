@@ -602,6 +602,27 @@ internal class M4ForecastRefreshSource(
         generatedAt: Instant,
         onTiming: (ForegroundRefreshStage, Long) -> Unit,
     ): ForecastRefreshSourceResult {
+        return runForecast(coordinate, elevationMeters, timeZoneId, generatedAt, onTiming, null)
+    }
+
+    override suspend fun forecastProgressively(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+        generatedAt: Instant,
+        onTiming: (ForegroundRefreshStage, Long) -> Unit,
+        onPartial: suspend (ForecastRefreshSourceResult.Available) -> Unit,
+    ): ForecastRefreshSourceResult =
+        runForecast(coordinate, elevationMeters, timeZoneId, generatedAt, onTiming, onPartial)
+
+    private suspend fun runForecast(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+        generatedAt: Instant,
+        onTiming: (ForegroundRefreshStage, Long) -> Unit,
+        onPartial: (suspend (ForecastRefreshSourceResult.Available) -> Unit)?,
+    ): ForecastRefreshSourceResult {
         sampleSource.replace(emptyList())
         try {
             return coroutineScope {
@@ -626,7 +647,15 @@ internal class M4ForecastRefreshSource(
                     }
                 }
                 val combine = timed(ForecastDiagnosticTiming.FORECAST_ACQUISITION, ForegroundRefreshStage.FORECAST_ACQUISITION, onTiming) {
-                    delegate.prepareForecast(coordinate, elevationMeters, timeZoneId, generatedAt)
+                    if (onPartial == null) {
+                        delegate.prepareForecast(coordinate, elevationMeters, timeZoneId, generatedAt)
+                    } else {
+                        delegate.prepareProgressively(coordinate, elevationMeters, timeZoneId, generatedAt) { step ->
+                            sampleSource.replace(evidence.await())
+                            val partial = step()
+                            if (partial is ForecastRefreshSourceResult.Available) onPartial(partial)
+                        }
+                    }
                 }
                 sampleSource.replace(evidence.await())
                 timed(ForecastDiagnosticTiming.FUSION, ForegroundRefreshStage.FUSION, onTiming) { combine() }

@@ -168,4 +168,5 @@
     <string name="diagnostics_select_location">Сначала выберите место для прогноза.</string>
     <string name="diagnostics_copy">Скопировать безопасный отчёт</string>
     <string name="diagnostics_clear">Удалить отчёт</string>
+    <string name="forecast_preliminary">Предварительный прогноз</string>
 </resources>

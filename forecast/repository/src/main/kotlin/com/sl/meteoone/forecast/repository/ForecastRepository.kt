@@ -72,6 +72,9 @@ data class ForecastCacheState(
     val freshness: ForecastFreshness,
     val sourceForecasts: List<SourceForecast> = emptyList(),
     val failedSources: List<ForecastSourceIdentity> = emptyList(),
+    val publicationSequence: Long? = null,
+    val publishedAt: Instant? = null,
+    val preliminary: Boolean = false,
 ) {
     init {
         val successful = sourceForecasts.map { source ->
@@ -103,9 +106,10 @@ data class ForecastRefreshReceipt(
     val generatedAt: Instant? = null,
     val foregroundTimingsMillis: Map<ForegroundRefreshStage, Long> = emptyMap(),
     val foregroundEvidenceBusy: Boolean = false,
+    val publicationSequence: Long? = null,
 )
 
-enum class ForegroundRefreshStage { LOCK_WAIT, LOCAL_EVIDENCE, FORECAST_ACQUISITION, FUSION, CACHE_WRITE }
+enum class ForegroundRefreshStage { LOCK_WAIT, LOCAL_EVIDENCE, FORECAST_ACQUISITION, FUSION, CACHE_WRITE, FIRST_USABLE_PUBLICATION }
 
 sealed interface ForecastRefreshResult {
     data object Updated : ForecastRefreshResult

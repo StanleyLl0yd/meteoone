@@ -18,6 +18,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -106,6 +108,24 @@ internal fun interface ForecastRefreshSource {
         onTiming: (ForegroundRefreshStage, Long) -> Unit,
     ): ForecastRefreshSourceResult = forecast(coordinate, elevationMeters, timeZoneId, generatedAt)
 
+    suspend fun forecastProgressively(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+        generatedAt: Instant,
+        onTiming: (ForegroundRefreshStage, Long) -> Unit,
+        onPartial: suspend (ForecastRefreshSourceResult.Available) -> Unit,
+    ): ForecastRefreshSourceResult = forecastMeasured(coordinate, elevationMeters, timeZoneId, generatedAt, onTiming)
+
+    suspend fun prepareProgressively(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+        generatedAt: Instant,
+        onPartial: suspend (suspend () -> ForecastRefreshSourceResult) -> Unit,
+    ): (suspend () -> ForecastRefreshSourceResult) =
+        prepareForecast(coordinate, elevationMeters, timeZoneId, generatedAt)
+
     suspend fun prepareForecast(
         coordinate: ForecastCoordinate,
         elevationMeters: Int?,
@@ -134,6 +154,19 @@ internal class M1ForecastRefreshSource(
         generatedAt: Instant,
     ): (suspend () -> ForecastRefreshSourceResult) {
         val combine = engine.prepareForecast(coordinate, elevationMeters, timeZoneId, generatedAt)
+        return { mapResult(combine()) }
+    }
+
+    override suspend fun prepareProgressively(
+        coordinate: ForecastCoordinate,
+        elevationMeters: Int?,
+        timeZoneId: String,
+        generatedAt: Instant,
+        onPartial: suspend (suspend () -> ForecastRefreshSourceResult) -> Unit,
+    ): (suspend () -> ForecastRefreshSourceResult) {
+        val combine = engine.prepareForecast(coordinate, elevationMeters, timeZoneId, generatedAt) { step ->
+            onPartial { mapResult(step()) }
+        }
         return { mapResult(combine()) }
     }
 
@@ -233,6 +266,9 @@ internal class DefaultForecastRepository(
                                     forecast = stored.forecast,
                                     freshness = freshnessPolicy.classify(stored.forecast, now),
                                     sourceForecasts = stored.sourceForecasts,
+                                    publicationSequence = stored.publication?.sequence,
+                                    publishedAt = stored.publication?.publishedAt,
+                                    preliminary = stored.publication?.preliminary == true,
                                     failedSources = stored.failedSources.map { identity ->
                                         ForecastSourceIdentity(identity.provider, identity.modelFamily)
                                     },
@@ -384,27 +420,35 @@ internal class DefaultForecastRepository(
         val measuring = measuredSource != null
         if (measuring) timings[ForegroundRefreshStage.LOCK_WAIT] = lockWait
         val generatedAt = clock.instant()
-        val result = if (measuring) {
-            source.forecastMeasured(coordinate, elevationMeters, timeZoneId, generatedAt) { stage, ms ->
-                timings[stage] = ms.coerceIn(0L, 3_600_000L)
+        suspend fun publish(value: ForecastRefreshSourceResult.Available, preliminary: Boolean): com.sl.meteoone.core.database.StoredForecastPublication? {
+            currentCoroutineContext().ensureActive()
+            return store.publish(
+                coordinate, value.forecast, value.sourceForecasts,
+                value.failedSources.map { StoredForecastSourceIdentity(it.provider, it.modelFamily) },
+                clock.instant(), preliminary,
+            )
+        }
+        val onTiming: (ForegroundRefreshStage, Long) -> Unit = { stage, ms ->
+            timings[stage] = ms.coerceIn(0L, 3_600_000L)
+        }
+        val cached = if (measuring && store.supportsPublications) store.read(coordinate) else null
+        val allowPreview = measuring && store.supportsPublications &&
+            (cached == null || freshnessPolicy.classify(cached.forecast, generatedAt) == ForecastFreshness.EXPIRED || cached.publication?.preliminary == true)
+        val acquisitionStarted = System.nanoTime()
+        val result = if (allowPreview) {
+            source.forecastProgressively(coordinate, elevationMeters, timeZoneId, generatedAt, onTiming) { partial ->
+                publish(partial, true)
+                timings.putIfAbsent(ForegroundRefreshStage.FIRST_USABLE_PUBLICATION, elapsedMillis(acquisitionStarted))
             }
+        } else if (measuring) {
+            source.forecastMeasured(coordinate, elevationMeters, timeZoneId, generatedAt, onTiming)
         } else {
             source.forecast(coordinate, elevationMeters, timeZoneId, generatedAt)
         }
         return when (result) {
             is ForecastRefreshSourceResult.Available -> {
                 val writeStarted = System.nanoTime()
-                store.replace(
-                    coordinate = coordinate,
-                    forecast = result.forecast,
-                    sourceForecasts = result.sourceForecasts,
-                    failedSources = result.failedSources.map { identity ->
-                        StoredForecastSourceIdentity(
-                            provider = identity.provider,
-                            modelFamily = identity.modelFamily,
-                        )
-                    },
-                )
+                val publication = publish(result, false)
                 if (measuring) timings[ForegroundRefreshStage.CACHE_WRITE] = elapsedMillis(writeStarted)
                 deliveredRunArchive?.let { archive ->
                     val capture = archive.capture(coordinate, result.sourceForecasts, clock.instant())
@@ -421,6 +465,7 @@ internal class DefaultForecastRepository(
                         ForecastRefreshResult.Updated
                     },
                     generatedAt = result.forecast.generatedAt,
+                    publicationSequence = publication?.sequence,
                     foregroundTimingsMillis = timings.toMap(),
                     foregroundEvidenceBusy = evidenceBusy,
                 )

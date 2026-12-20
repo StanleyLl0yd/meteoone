@@ -162,4 +162,5 @@
     <string name="diagnostics_select_location">Select a forecast location first.</string>
     <string name="diagnostics_copy">Copy sanitized report</string>
     <string name="diagnostics_clear">Clear report</string>
+    <string name="forecast_preliminary">Preliminary forecast</string>
 </resources>

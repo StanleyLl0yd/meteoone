@@ -50,6 +50,32 @@ class ForecastRepositoryTest {
     private val clock = Clock.fixed(generatedAt, ZoneOffset.UTC)
 
     @Test
+    fun preliminaryPublicationIsVisibleBeforeFinalAndNotUsedToReplaceUsableCache() = runBlocking {
+        val preview = available(forecast(temperatureC = 8.0))
+        val final = available(forecast(temperatureC = 12.0))
+        for (initial in listOf(null, forecast(temperatureC = 3.0))) {
+            val store = FakeStore(initial = initial, versioned = true)
+            val source = object : ForecastRefreshSource {
+                override suspend fun forecast(coordinate: ForecastCoordinate, elevationMeters: Int?, timeZoneId: String, generatedAt: Instant) = final
+                override suspend fun forecastProgressively(
+                    coordinate: ForecastCoordinate, elevationMeters: Int?, timeZoneId: String, generatedAt: Instant,
+                    onTiming: (ForegroundRefreshStage, Long) -> Unit,
+                    onPartial: suspend (ForecastRefreshSourceResult.Available) -> Unit,
+                ): ForecastRefreshSourceResult {
+                    onPartial(preview)
+                    assertEquals(true, store.read(coordinate)?.publication?.preliminary)
+                    assertEquals(preview.forecast, store.read(coordinate)?.forecast)
+                    return final
+                }
+            }
+            val repo = DefaultForecastRepository(store, source, clock = clock, foregroundSource = source)
+            assertEquals(ForecastRefreshResult.Updated, repo.refresh(coordinate, null, "UTC"))
+            assertEquals(final.forecast, store.read(coordinate)?.forecast)
+            assertEquals(if (initial == null) listOf(true, false) else listOf(false), store.publications)
+        }
+    }
+
+    @Test
     fun passiveReportDoesNotRefreshOrReplaceCache() = runBlocking {
         val store = FakeStore(initial = forecast(temperatureC = 8.0))
         val preferences = TestHistoryPreferences()
@@ -791,6 +817,7 @@ private class FakeStore(
     initialFailed: List<StoredForecastSourceIdentity> = emptyList(),
     private val failReplace: Boolean = false,
     private val publishReplacement: Boolean = true,
+    private val versioned: Boolean = false,
 ) : ForecastSnapshotStore {
     private val state = MutableStateFlow(
         initial?.let { StoredForecastSnapshot(it, initialSources, initialFailed) },
@@ -808,6 +835,20 @@ private class FakeStore(
     override fun observe(coordinate: ForecastCoordinate): Flow<StoredForecastSnapshot?> = state
 
     override suspend fun read(coordinate: ForecastCoordinate): StoredForecastSnapshot? = state.value
+
+    override val supportsPublications: Boolean get() = versioned
+    val publications = mutableListOf<Boolean>()
+
+    override suspend fun publish(
+        coordinate: ForecastCoordinate, forecast: FusedForecast, sourceForecasts: List<SourceForecast>,
+        failedSources: List<StoredForecastSourceIdentity>, publishedAt: Instant, preliminary: Boolean,
+    ): com.sl.meteoone.core.database.StoredForecastPublication? {
+        if (!versioned) return super.publish(coordinate, forecast, sourceForecasts, failedSources, publishedAt, preliminary)
+        publications += preliminary
+        val publication = com.sl.meteoone.core.database.StoredForecastPublication(publications.size.toLong(), publishedAt, preliminary)
+        state.value = StoredForecastSnapshot(forecast, sourceForecasts, failedSources, publication)
+        return publication
+    }
 
     override suspend fun replace(
         coordinate: ForecastCoordinate,
