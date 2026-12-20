@@ -12,6 +12,7 @@ import com.sl.meteoone.core.network.BoundedHttpsFailureReason
 import com.sl.meteoone.core.network.BoundedHttpsResult
 import com.sl.meteoone.forecast.data.openmeteo.OpenMeteoModel
 import com.sl.meteoone.forecast.data.transport.ForecastTransportFailure
+import com.sl.meteoone.forecast.domain.ForecastDiagnosticProbe
 import com.sl.meteoone.forecast.domain.ForecastOfficialRunPolicy
 import com.sl.meteoone.forecast.domain.ForecastSourceIdentity
 import com.sl.meteoone.forecast.verification.VerificationWeightSampleSource
@@ -327,12 +328,22 @@ class M1ForecastEngineTest {
             ),
         )
 
+        val horizonResults = mutableMapOf<ForecastSourceIdentity, Boolean>()
+        val diagnostics = object : ForecastDiagnosticProbe {
+            override fun sourceHorizonResult(provider: ForecastProvider, family: ModelFamily, usable: Boolean) {
+                horizonResults[ForecastSourceIdentity(provider, family)] = usable
+            }
+        }
+
         val available = assertIs<M1ForecastEngineResult.Available>(
-            M1ForecastEngine(executor).forecast(location, generatedAt),
+            M1ForecastEngine(executor, diagnostics = diagnostics).forecast(location, generatedAt),
         )
 
         assertEquals(72, available.forecast.hourly.size)
         assertEquals(4, available.successfulSources.size)
+        assertEquals(6, horizonResults.size)
+        assertEquals(4, horizonResults.values.count { it })
+        assertEquals(false, horizonResults[ForecastSourceIdentity(ForecastProvider.ECMWF_OPEN_DATA, ModelFamily.ECMWF_IFS)])
         assertEquals(
             available.successfulSources,
             available.sourceForecasts.map { source ->
@@ -360,8 +371,15 @@ class M1ForecastEngineTest {
             ),
         )
 
+        val horizonResults = mutableMapOf<ForecastSourceIdentity, Boolean>()
+        val diagnostics = object : ForecastDiagnosticProbe {
+            override fun sourceHorizonResult(provider: ForecastProvider, family: ModelFamily, usable: Boolean) {
+                horizonResults[ForecastSourceIdentity(provider, family)] = usable
+            }
+        }
+
         val unavailable = assertIs<M1ForecastEngineResult.Unavailable>(
-            M1ForecastEngine(executor).forecast(location, generatedAt),
+            M1ForecastEngine(executor, diagnostics = diagnostics).forecast(location, generatedAt),
         )
 
         assertEquals(
@@ -373,6 +391,7 @@ class M1ForecastEngineTest {
             unavailable.successfulCrossChecks.toSet(),
         )
         assertEquals(3, unavailable.failedSources.size)
+        assertTrue(horizonResults.isEmpty())
     }
 
     @Test

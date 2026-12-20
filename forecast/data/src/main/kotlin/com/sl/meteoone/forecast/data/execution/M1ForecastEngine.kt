@@ -565,11 +565,9 @@ class M1ForecastEngine internal constructor(
         val horizon = horizonTimes.toHashSet()
         val horizonResults = results.map { result -> result.withinHorizon(horizon) }
         horizonResults.forEach { result ->
-            diagnostics.sourceResult(
-                result.identity.provider,
-                result.identity.modelFamily,
-                result is ForecastSourceResult.Success,
-            )
+            val usable = result is ForecastSourceResult.Success
+            diagnostics.sourceResult(result.identity.provider, result.identity.modelFamily, usable)
+            diagnostics.sourceHorizonResult(result.identity.provider, result.identity.modelFamily, usable)
         }
 
         val combined = orchestrator.combine(horizonResults)

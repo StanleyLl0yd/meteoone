@@ -52,6 +52,7 @@
     <string name="status_target_save_failed">The forecast target could not be saved.</string>
     <string name="status_location_permission_required">Approximate location permission is required for this action.</string>
     <string name="status_location_provider_unavailable">Approximate network location is unavailable. Check location services.</string>
+    <string name="status_location_recent_cache">Location selected from a recent device fix, not a new location fix.</string>
     <string name="status_location_timeout">Location request timed out. Try again.</string>
     <string name="status_location_cancelled">Location request was cancelled.</string>
     <string name="status_location_failed">The device could not provide an approximate location.</string>
