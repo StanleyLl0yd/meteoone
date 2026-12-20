@@ -107,6 +107,7 @@ data class ForecastRefreshReceipt(
     val foregroundTimingsMillis: Map<ForegroundRefreshStage, Long> = emptyMap(),
     val foregroundEvidenceBusy: Boolean = false,
     val publicationSequence: Long? = null,
+    val hadUsableCache: Boolean? = null,
 )
 
 enum class ForegroundRefreshStage { LOCK_WAIT, LOCAL_EVIDENCE, FORECAST_ACQUISITION, FUSION, CACHE_WRITE, FIRST_USABLE_PUBLICATION }

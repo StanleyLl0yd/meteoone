@@ -53,6 +53,22 @@ class ForecastSnapshotStoreTest {
     }
 
     @Test
+    fun publicationRetentionDoesNotRemoveLatestOfflineCacheOfOtherTarget() = runBlocking {
+        val first = forecast(coordinate)
+        val other = forecast(otherCoordinate)
+        val instant = first.generatedAt
+        store.publish(coordinate, first, emptyList(), emptyList(), instant, true)
+        store.publish(coordinate, first, emptyList(), emptyList(), instant.plusSeconds(5), false)
+        store.publish(otherCoordinate, other, emptyList(), emptyList(), instant, false)
+        val later = instant.plusSeconds(181L * 24L * 3600L)
+        val updated = forecast(coordinate, temperatureOffset = 2.0)
+        store.publish(coordinate, updated, emptyList(), emptyList(), later, false)
+        assertEquals(listOf(updated), store.readPublished(coordinate).map { it.forecast })
+        assertEquals(other, store.read(otherCoordinate)?.forecast)
+        assertEquals(listOf(other), store.readPublished(otherCoordinate).map { it.forecast })
+    }
+
+    @Test
     fun progressivePublicationsRetainBothVersionsAndLatestCache() = runBlocking {
         val first = forecast(coordinate)
         val final = forecast(coordinate, temperatureOffset = 2.0)

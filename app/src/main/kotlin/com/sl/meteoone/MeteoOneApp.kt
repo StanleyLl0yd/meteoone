@@ -120,9 +120,8 @@ internal fun MeteoOneApp(
         if (operation.isBusy || diagnosticRunning) return
         foregroundTracker.cancel()
         foregroundTiming = null
-        if (load is CacheLoadState.Loaded) {
-            foregroundTracker.start(load.cache?.forecast?.generatedAt, load.cache?.freshness?.let { it != ForecastFreshness.EXPIRED } == true)
-        }
+        val initial = (load as? CacheLoadState.Loaded)?.cache
+        foregroundTracker.start(initial?.forecast?.generatedAt, initial != null && initial.freshness != ForecastFreshness.EXPIRED)
         operation = ForecastOperation.Refreshing
         scope.launch {
             try {
@@ -139,6 +138,7 @@ internal fun MeteoOneApp(
                     receipt.foregroundTimingsMillis,
                     receipt.foregroundEvidenceBusy,
                     receipt.publicationSequence,
+                    receipt.hadUsableCache,
                 ))
                 operation = ForecastOperation.RefreshFinished(receipt.outcome)
                 if (receipt.generatedAt != null) {

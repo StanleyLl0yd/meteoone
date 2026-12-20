@@ -14,6 +14,20 @@ class ForegroundRefreshTrackerTest {
     private val tracker = ForegroundRefreshTracker { millis * 1_000_000L }
 
     @Test
+    fun receiptEstablishesCacheConditionWhenRefreshStartsBeforeInitialRead() {
+        tracker.start(null)
+        millis += 200
+        tracker.snapshotObserved(old, 1)
+        tracker.snapshotComposed(old, 1)
+        millis += 200
+        tracker.snapshotObserved(fresh, 2)
+        tracker.snapshotComposed(fresh, 2)
+        val timing = requireNotNull(tracker.repositoryFinished(fresh, publicationSequence = 2, hadUsableCache = true))
+        assertEquals(true, timing.hadUsableCache)
+        assertEquals(400L, timing.firstUsableComposedMillis)
+    }
+
+    @Test
     fun finalCompositionIsNotConfusedWithPreliminaryPublication() {
         tracker.start(null)
         millis += 500

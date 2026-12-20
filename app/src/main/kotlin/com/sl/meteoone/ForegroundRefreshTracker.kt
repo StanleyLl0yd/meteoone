@@ -36,7 +36,7 @@ internal class ForegroundRefreshTracker(
         val started: Long,
         var repositoryMillis: Long? = null,
         var committedGeneration: Identity? = null,
-        val hadUsableCache: Boolean = false,
+        var hadUsableCache: Boolean = false,
         var stages: Map<ForegroundRefreshStage, Long> = emptyMap(),
         var evidenceBusy: Boolean = false,
         val observations: MutableMap<Identity, Observation> = linkedMapOf(),
@@ -59,6 +59,7 @@ internal class ForegroundRefreshTracker(
         stages: Map<ForegroundRefreshStage, Long> = emptyMap(),
         evidenceBusy: Boolean = false,
         publicationSequence: Long? = null,
+        hadUsableCache: Boolean? = null,
     ): ForegroundRefreshTiming? {
         val state = pending ?: return null
         if (generation == null || generation == state.baseline) {
@@ -69,6 +70,7 @@ internal class ForegroundRefreshTracker(
         state.committedGeneration = Identity(generation, publicationSequence)
         state.stages = stages.toMap()
         state.evidenceBusy = evidenceBusy
+        hadUsableCache?.let { state.hadUsableCache = it }
         state.observations.keys.removeAll { it.generation != generation }
         return complete(state)
     }

@@ -50,6 +50,39 @@ class ForecastRepositoryTest {
     private val clock = Clock.fixed(generatedAt, ZoneOffset.UTC)
 
     @Test
+    fun cancelledProgressiveRefreshCannotReplaceLaterPublication() = runBlocking {
+        val store = FakeStore(versioned = true)
+        val preview = available(forecast(temperatureC = 8.0))
+        val final = available(forecast(temperatureC = 12.0))
+        val entered = CompletableDeferred<Unit>()
+        var attempts = 0
+        val source = object : ForecastRefreshSource {
+            override suspend fun forecast(coordinate: ForecastCoordinate, elevationMeters: Int?, timeZoneId: String, generatedAt: Instant) = final
+            override suspend fun forecastProgressively(
+                coordinate: ForecastCoordinate, elevationMeters: Int?, timeZoneId: String, generatedAt: Instant,
+                onTiming: (ForegroundRefreshStage, Long) -> Unit,
+                onPartial: suspend (ForecastRefreshSourceResult.Available) -> Unit,
+            ): ForecastRefreshSourceResult {
+                if (++attempts == 1) {
+                    onPartial(preview)
+                    entered.complete(Unit)
+                    awaitCancellation()
+                }
+                return final
+            }
+        }
+        val repo = DefaultForecastRepository(store, source, clock = clock, foregroundSource = source)
+        val first = launch { repo.refresh(coordinate, null, "UTC") }
+        withTimeout(5_000) {
+            entered.await()
+            first.cancelAndJoin()
+            assertEquals(ForecastRefreshResult.Updated, repo.refresh(coordinate, null, "UTC"))
+        }
+        assertEquals(listOf(true, false), store.publications)
+        assertEquals(final.forecast, store.read(coordinate)?.forecast)
+    }
+
+    @Test
     fun preliminaryPublicationIsVisibleBeforeFinalAndNotUsedToReplaceUsableCache() = runBlocking {
         val preview = available(forecast(temperatureC = 8.0))
         val final = available(forecast(temperatureC = 12.0))
@@ -69,7 +102,9 @@ class ForecastRepositoryTest {
                 }
             }
             val repo = DefaultForecastRepository(store, source, clock = clock, foregroundSource = source)
-            assertEquals(ForecastRefreshResult.Updated, repo.refresh(coordinate, null, "UTC"))
+            val receipt = repo.refreshWithReceipt(coordinate, null, "UTC")
+            assertEquals(ForecastRefreshResult.Updated, receipt.outcome)
+            assertEquals(initial != null, receipt.hadUsableCache)
             assertEquals(final.forecast, store.read(coordinate)?.forecast)
             assertEquals(if (initial == null) listOf(true, false) else listOf(false), store.publications)
         }

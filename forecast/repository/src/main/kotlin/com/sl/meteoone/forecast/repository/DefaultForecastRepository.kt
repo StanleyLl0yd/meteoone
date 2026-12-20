@@ -432,13 +432,21 @@ internal class DefaultForecastRepository(
             timings[stage] = ms.coerceIn(0L, 3_600_000L)
         }
         val cached = if (measuring && store.supportsPublications) store.read(coordinate) else null
-        val allowPreview = measuring && store.supportsPublications &&
-            (cached == null || freshnessPolicy.classify(cached.forecast, generatedAt) == ForecastFreshness.EXPIRED || cached.publication?.preliminary == true)
+        val hadUsableCache = if (measuring && store.supportsPublications) {
+            cached != null && freshnessPolicy.classify(cached.forecast, generatedAt) != ForecastFreshness.EXPIRED
+        } else null
+        val allowPreview = hadUsableCache == false || cached?.publication?.preliminary == true
         val acquisitionStarted = System.nanoTime()
         val result = if (allowPreview) {
             source.forecastProgressively(coordinate, elevationMeters, timeZoneId, generatedAt, onTiming) { partial ->
-                publish(partial, true)
-                timings.putIfAbsent(ForegroundRefreshStage.FIRST_USABLE_PUBLICATION, elapsedMillis(acquisitionStarted))
+                try {
+                    publish(partial, true)
+                    timings.putIfAbsent(ForegroundRefreshStage.FIRST_USABLE_PUBLICATION, elapsedMillis(acquisitionStarted))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // A failed preliminary cache write must not prevent the final acquisition.
+                }
             }
         } else if (measuring) {
             source.forecastMeasured(coordinate, elevationMeters, timeZoneId, generatedAt, onTiming)
@@ -449,7 +457,12 @@ internal class DefaultForecastRepository(
             is ForecastRefreshSourceResult.Available -> {
                 val writeStarted = System.nanoTime()
                 val publication = publish(result, false)
-                if (measuring) timings[ForegroundRefreshStage.CACHE_WRITE] = elapsedMillis(writeStarted)
+                if (measuring) {
+                    timings[ForegroundRefreshStage.CACHE_WRITE] = elapsedMillis(writeStarted)
+                    if (hadUsableCache == false) {
+                        timings.putIfAbsent(ForegroundRefreshStage.FIRST_USABLE_PUBLICATION, elapsedMillis(acquisitionStarted))
+                    }
+                }
                 deliveredRunArchive?.let { archive ->
                     val capture = archive.capture(coordinate, result.sourceForecasts, clock.instant())
                     insertionJournal?.record(
@@ -466,6 +479,7 @@ internal class DefaultForecastRepository(
                     },
                     generatedAt = result.forecast.generatedAt,
                     publicationSequence = publication?.sequence,
+                    hadUsableCache = hadUsableCache,
                     foregroundTimingsMillis = timings.toMap(),
                     foregroundEvidenceBusy = evidenceBusy,
                 )
