@@ -52,11 +52,32 @@ class ForecastRepositoryTest {
     @Test
     fun passiveReportDoesNotRefreshOrReplaceCache() = runBlocking {
         val store = FakeStore(initial = forecast(temperatureC = 8.0))
-        val repository = repository(store) { _, _, _, _ ->
-            error("passive reporting must not call a forecast source")
-        }
+        val preferences = TestHistoryPreferences()
+        val journal = HistoryInsertionJournal(preferences.value)
+        journal.record(HistoryInsertionPath.DELIVERY, 1)
+        journal.record(HistoryInsertionPath.AUTOMATIC, 3)
+        journal.record(HistoryInsertionPath.DIAGNOSTIC, 2)
+        val attempt = AutomaticHistoryAttempt(generatedAt)
+        attempt.recordCount(20)
+        attempt.recordInserted(3)
+        attempt.recordCount(23)
+        attempt.result = AutomaticHistoryResult.INSERTED
+        journal.finish(attempt)
+        val writesBefore = preferences.writes
+        val repository = DefaultForecastRepository(
+            store = store,
+            refreshSource = ForecastRefreshSource { _, _, _, _ ->
+                error("passive reporting must not call a forecast source")
+            },
+            insertionJournal = HistoryInsertionJournal(preferences.value),
+        )
         val first = repository.passiveReport()
+        assertTrue(first.contains("M4 DELIVERY: 1"))
+        assertTrue(first.contains("M4 AUTOMATIC: 3"))
+        assertTrue(first.contains("M4 DIAGNOSTIC: 2"))
+        assertTrue(first.contains("windowBefore=20 windowAfter=23 inserted=3 result=INSERTED"))
         assertEquals(first, repository.passiveReport())
+        assertEquals(writesBefore, preferences.writes)
         assertEquals(0, store.replaceCount)
     }
 
@@ -803,4 +824,39 @@ private class FakeStore(
             state.value = StoredForecastSnapshot(forecast, sourceForecasts, failedSources)
         }
     }
+}
+
+private class TestHistoryPreferences {
+    private val values = mutableMapOf<String, Any>()
+    var writes = 0
+        private set
+
+    val value: android.content.SharedPreferences = proxy(android.content.SharedPreferences::class.java) { _, method, args ->
+        when (method.name) {
+            "getLong", "getString" -> values[args[0] as String] ?: args[1]
+            "edit" -> {
+                val pending = mutableMapOf<String, Any>()
+                proxy(android.content.SharedPreferences.Editor::class.java) { editor, call, fields ->
+                    when (call.name) {
+                        "putLong", "putString" -> {
+                            pending[fields[0] as String] = requireNotNull(fields[1])
+                            editor
+                        }
+                        "apply" -> {
+                            values.putAll(pending)
+                            writes++
+                            null
+                        }
+                        else -> error("Unexpected preferences editor call: ${call.name}")
+                    }
+                }
+            }
+            else -> error("Unexpected preferences call: ${method.name}")
+        }
+    }
+
+    private fun <T> proxy(
+        type: Class<T>,
+        handler: java.lang.reflect.InvocationHandler,
+    ): T = type.cast(java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type), handler))
 }

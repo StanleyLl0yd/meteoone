@@ -162,7 +162,26 @@ class M1ForecastEngineTest {
     }
 
     @Test
-    fun cancellingSourceCancelsProgressiveAcquisition() = runBlocking {
+    fun failedFirstBaselineDoesNotPreventLaterPreview() = runBlocking {
+        val missing = ForecastSourceIdentity(ForecastProvider.OPEN_METEO, ModelFamily.NOAA_GFS)
+        val executor = FakeForecastSourceExecutor(failures = setOf(missing))
+        val previews = mutableListOf<M1ForecastEngineResult.Available>()
+        val prepared = M1ForecastEngine(executor).prepareForecast(
+            ForecastCoordinate(location.latitude, location.longitude),
+            location.elevationMeters, location.timeZoneId, generatedAt,
+            onPartial = { fuse -> previews += assertIs<M1ForecastEngineResult.Available>(fuse()) },
+        )
+        assertTrue(previews.isNotEmpty())
+        assertTrue(previews.first().successfulSources.any {
+            it.provider == ForecastProvider.OPEN_METEO && it.modelFamily == ModelFamily.ECMWF_IFS
+        })
+        val final = assertIs<M1ForecastEngineResult.Available>(prepared())
+        assertEquals(listOf(m1Identity(missing.provider, missing.modelFamily)), final.failedSources)
+        assertEquals(72, final.forecast.hourly.size)
+    }
+
+    @Test
+    fun cancellingSourceCancelsProgressiveAcquisition(): Unit = runBlocking {
         val underlying = FakeForecastSourceExecutor()
         val executor = object : ForecastSourceExecutor by underlying {
             override fun openMeteo(
