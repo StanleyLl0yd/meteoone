@@ -8,7 +8,7 @@ Release policy across milestones: every version selected for release produces a 
 
 Follow the strategy in [AGENTS.md](AGENTS.md) and the [forecast quality protocol](docs/research/FORECAST_QUALITY.md).
 
-1. P0: complete #303 physical M4 acceptance and reliable autonomous accumulation of real verification evidence; preserve the equal-weight fallback.
+1. P0: M6 hardening and independent evaluation (#364); preserve reliable autonomous accumulation of real verification evidence and the equal-weight fallback.
 2. P1: quantify delivered forecast skill against individual models and the equal-family baseline; improve observation availability, especially precipitation, only with valid evidence.
 3. P1: harden refresh latency, network traffic, memory, storage and battery usage on Android; preserve a responsive offline-first experience.
 4. P1: complete M6 and ship a stable M7 release as soon as the acceptance gates are met. Do not make universal superiority or continuous adaptive-weight activation a prerequisite for a safe, useful 1.0.
@@ -78,7 +78,7 @@ Exit: feature-complete pre-release Android app.
 
 Exit (implementation complete): fusion weights are measurable rather than purely heuristic.
 
-**Open M4 maintenance/physical acceptance gate:** [#303](https://github.com/StanleyLl0yd/meteoone/issues/303). Verify the signed Android APK on physical ARM64 hardware, including successful official GRIB decoding, real usable qualified WIS2 or GHCNh observations, autonomous accumulation of immutable exact runs, real matched samples and correct measured/equal-fallback decisions. Sparse evidence may legitimately retain equal weights; do not lower safety thresholds to force activation. Host/emulator or public test-grid results cannot substitute for physical evidence. Investigate unavailable observations or precipitation separately from algorithm defects; never fabricate samples. Close the gate only with the issue's required privacy-safe evidence. M6 starts after this gate is satisfied.
+**M4 physical acceptance: PASS.** [#303](https://github.com/StanleyLl0yd/meteoone/issues/303) closed with [signed 0.4.13 ARM64 evidence](https://github.com/StanleyLl0yd/meteoone/issues/303#issuecomment-7889836301): six actual automatic eligible archive inserts, separately attributed from delivery and explicit diagnostics. Prior 0.4.12 physical GRIB/JNI, WIS2 matches and offline launch remain accepted. Sparse evidence correctly retains equal weights. Precipitation coverage, independent quality evaluation and measured refresh latency remain M6 work.
 
 ## M5 - Cancelled: proprietary backend
 
@@ -92,9 +92,11 @@ on-device ecCodes/JNI decoding and model fusion, local guarded verification weig
 and Room/DataStore offline-first storage. See
 [Android-only architecture decision](docs/architecture/ANDROID_ONLY_DECISION.md).
 
-Cancelling M5 does not start M6.
+M6 began only after physical M4 acceptance.
 
-## M6 — Beta hardening
+## M6 — Beta hardening (active)
+
+Persistent checkpoint: [#364](https://github.com/StanleyLl0yd/meteoone/issues/364).
 
 - full repository-wide security/privacy and quality audit, preserving all mandatory verification requirements;
 - accessibility audit and practical end-to-end usability checks;
