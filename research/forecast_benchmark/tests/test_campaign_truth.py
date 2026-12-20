@@ -1,0 +1,111 @@
+import csv
+import json
+import unittest
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+
+from research.forecast_benchmark.campaign import GRIDS, parse_issue
+from research.forecast_benchmark.campaign_truth import CATALOG, expected_files, truth_captures, verify_and_score
+from research.forecast_benchmark.prospective import (
+    COVERAGE_COLUMNS, TRUTH_COLUMNS, Capture, Point, digest, truth_windows,
+)
+from research.forecast_benchmark.tests import test_campaign as fixtures
+
+ANCHOR, FROZEN, GENERATED = fixtures.ANCHOR, fixtures.FROZEN, fixtures.GENERATED
+
+
+class CampaignTruthTest(unittest.TestCase):
+    def setUp(self):
+        helper = fixtures.CampaignTest()
+        helper.setUp()
+        self.addCleanup(helper.doCleanups)
+        self.directory = helper.directory
+        self.plan = replace(helper.plan, catalog_sha256=digest(b"fixed synthetic catalogue"))
+        data = fixtures.issue()
+        for record in data["records"][1:]:
+            record["outcome"] = "UNAVAILABLE"
+            record["publications"] = []
+        for publication in data["records"][0]["publications"]:
+            gfs = publication["source_forecasts"][0]
+            for family in ("ECMWF_IFS", "DWD_ICON"):
+                publication["source_forecasts"].append({**gfs, "model_family": family})
+                publication["variants"][family] = publication["variants"]["NOAA_GFS"]
+        self.issues = parse_issue(data, self.plan, ANCHOR, FROZEN)
+        self.captures = truth_captures(self.issues)
+        self.windows = truth_windows(self.captures)
+        grid, station, start, end = self.windows[0]
+        self.end = end
+        windows = f"{grid}\t{station}\t{start.isoformat()}\t{end.isoformat()}\n".encode()
+        (self.directory / "windows.tsv").write_bytes(windows)
+        self.manifest = {
+            "capture_sha256": "c" * 64, "plan_sha256": self.plan.plan_sha256,
+            "slot_date": ANCHOR.isoformat(), "windows_sha256": digest(windows),
+            "collected_at": (end + timedelta(hours=1)).isoformat(), "files": {},
+        }
+        for filename, (url, _) in expected_files(self.captures).items():
+            raw = b"fixed synthetic catalogue" if filename == CATALOG else b"synthetic raw observations"
+            (self.directory / filename).write_bytes(raw)
+            self.manifest["files"][filename] = {"url": url, "bytes": len(raw), "sha256": digest(raw)}
+        self.write_manifest()
+        with (self.directory / "truth.tsv").open("w", newline="") as fp:
+            writer = csv.DictWriter(fp, fieldnames=TRUTH_COLUMNS, delimiter="\t")
+            writer.writeheader()
+            writer.writerow({"grid": grid, "station_id": station, "kind": "surface",
+                             "end_at": (GENERATED + timedelta(hours=1)).isoformat(),
+                             "temperature_c": "1", "pressure_hpa": "1014",
+                             "wind_speed_mps": "2", "wind_direction_degrees": "90"})
+        self.coverage = {"grid": grid, "station_id": station, "distance_km": "3",
+                         "latest_raw_at": end.isoformat(), "retained_raw": "1",
+                         "surface_count": "1", "precipitation_count": "0"}
+        self.write_coverage()
+
+    def write_manifest(self):
+        (self.directory / "source-manifest.json").write_text(json.dumps(self.manifest))
+
+    def write_coverage(self):
+        with (self.directory / "coverage.tsv").open("w", newline="") as fp:
+            writer = csv.DictWriter(fp, fieldnames=COVERAGE_COLUMNS, delimiter="\t")
+            writer.writeheader()
+            writer.writerow(self.coverage)
+
+    def evaluate(self):
+        return verify_and_score(self.directory, self.issues, self.plan, ANCHOR, "c" * 64)
+
+    def test_final_and_preliminary_separate_missing_grids_preserved(self):
+        result = self.evaluate()
+        self.assertEqual(len(result["grids"]), 4)
+        berlin = result["grids"][0]
+        self.assertEqual(berlin["final"]["publication_sequence"], 2)
+        self.assertEqual(berlin["preliminary_revisions"][0]["publication_sequence"], 1)
+        self.assertEqual(sum(c["common_paired_count"] for c in berlin["final"]["cells"]
+                             if c["parameter"] == "temperature_c"), 1)
+        for missing in result["grids"][1:]:
+            self.assertIsNone(missing["final"])
+            self.assertEqual(missing["preliminary_revisions"], [])
+
+    def test_rejects_immature_source(self):
+        self.coverage["latest_raw_at"] = (self.end - timedelta(seconds=1)).isoformat()
+        self.write_coverage()
+        with self.assertRaises(ValueError):
+            self.evaluate()
+
+    def test_rejects_catalogue_replacement_even_with_updated_manifest(self):
+        raw = b"replacement catalogue"
+        (self.directory / CATALOG).write_bytes(raw)
+        self.manifest["files"][CATALOG]["bytes"] = len(raw)
+        self.manifest["files"][CATALOG]["sha256"] = digest(raw)
+        self.write_manifest()
+        with self.assertRaises(ValueError):
+            self.evaluate()
+
+    def test_annual_files_across_year_boundary(self):
+        freeze = datetime(2026, 12, 31, 23, tzinfo=timezone.utc)
+        valid = freeze + timedelta(hours=2)
+        capture = Capture("berlin_public", GRIDS["berlin_public"][3], freeze, freeze,
+                          {"delivered": {valid: Point(valid)}}, ())
+        files = expected_files((capture,))
+        self.assertEqual(set(files), {CATALOG, "GHCNh_GMI0000EDDI_2026.psv", "GHCNh_GMI0000EDDI_2027.psv"})
+
+
+if __name__ == "__main__":
+    unittest.main()

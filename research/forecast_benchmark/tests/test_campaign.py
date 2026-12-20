@@ -5,7 +5,7 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from research.forecast_benchmark.campaign import GRIDS, parse_issue, read_issue, read_plan
+from research.forecast_benchmark.campaign import GRIDS, parse_issue, parse_probe, read_issue, read_plan
 from research.forecast_benchmark.prospective import digest
 
 
@@ -98,6 +98,15 @@ class CampaignTest(unittest.TestCase):
             parse_issue(issue(), self.plan, ANCHOR, GENERATED.replace(hour=12))
         with self.assertRaises(ValueError):
             parse_issue(issue(), self.plan, ANCHOR, GENERATED)
+
+    def test_isolated_probe_can_validate_but_never_count_as_campaign(self):
+        data = issue()
+        data["capture_kind"] = "prospective_public_grid_campaign_probe"
+        self.assertEqual(len(parse_probe(data, GENERATED, FROZEN)), 4)
+        with self.assertRaises(ValueError):
+            parse_issue(data, self.plan, ANCHOR, FROZEN)
+        with self.assertRaises(ValueError):
+            parse_probe(issue(), GENERATED, FROZEN)
 
     def test_rejects_dropped_grid_and_duplicate_revision(self):
         data = issue()

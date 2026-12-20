@@ -145,7 +145,20 @@ def parse_issue(data, plan, slot, frozen):
     require(lower <= frozen < upper, "Artifact freeze outside declared slot")
     require(data["schema"] == 1 and data["capture_kind"] == "prospective_public_grid_campaign"
             and data["slot_date"] == slot.isoformat(), "Wrong capture kind or slot")
-    records = data["records"]
+    return parse_records(data["records"], frozen, lower, upper)
+
+
+def parse_probe(data, started, finished):
+    """Validate acquisition plumbing only; a probe is never accepted by read_issue."""
+    require(started.utcoffset() == finished.utcoffset() == timedelta(0)
+            and timedelta(0) < finished - started <= timedelta(hours=1),
+            "Invalid isolated probe timing")
+    require(data["schema"] == 1 and data["capture_kind"] == "prospective_public_grid_campaign_probe"
+            and data["slot_date"] == started.date().isoformat(), "Wrong isolated probe schema")
+    return parse_records(data["records"], finished, started, finished + timedelta(seconds=1))
+
+
+def parse_records(records, frozen, lower, upper):
     require([record["id"] for record in records] == list(GRIDS), "Unexpected grid order or missing grid record")
     issues = []
     for record in records:
