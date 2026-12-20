@@ -92,7 +92,7 @@ data class ForecastCacheState(
     }
 
     val shouldRefresh: Boolean
-        get() = freshness != ForecastFreshness.FRESH
+        get() = preliminary || freshness != ForecastFreshness.FRESH
 }
 
 enum class ForecastFreshness {

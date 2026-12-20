@@ -181,6 +181,35 @@ class M1ForecastEngineTest {
     }
 
     @Test
+    fun lateNormalizedResponseCannotEnterFinalFusion() = runBlocking {
+        val underlying = FakeForecastSourceExecutor()
+        val executor = object : ForecastSourceExecutor by underlying {
+            override fun openMeteo(
+                model: OpenMeteoModel, coordinate: ForecastCoordinate,
+                location: ForecastLocation, generatedAt: Instant,
+            ): SourceForecast {
+                if (model == OpenMeteoModel.NOAA_GFS_GLOBAL) {
+                    try {
+                        Thread.sleep(200)
+                    } catch (_: InterruptedException) {
+                        // Model an adapter which returns even after interruption.
+                    }
+                }
+                return underlying.openMeteo(model, coordinate, location, generatedAt)
+            }
+        }
+        val prepared = M1ForecastEngine(executor, sourceDeadlineMillis = { provider, family ->
+            if (provider == ForecastProvider.OPEN_METEO && family == ModelFamily.NOAA_GFS) 50L else 5_000L
+        }).prepareForecast(
+            ForecastCoordinate(location.latitude, location.longitude),
+            location.elevationMeters, location.timeZoneId, generatedAt,
+        )
+        val final = assertIs<M1ForecastEngineResult.Available>(prepared())
+        assertTrue(m1Identity(ForecastProvider.OPEN_METEO, ModelFamily.NOAA_GFS) in final.failedSources)
+        assertEquals(72, final.forecast.hourly.size)
+    }
+
+    @Test
     fun cancellingSourceCancelsProgressiveAcquisition(): Unit = runBlocking {
         val underlying = FakeForecastSourceExecutor()
         val executor = object : ForecastSourceExecutor by underlying {

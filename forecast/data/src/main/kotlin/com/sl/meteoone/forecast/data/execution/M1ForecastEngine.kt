@@ -55,6 +55,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val DWD_PREVIOUS_CYCLE_LIMIT = 2
 private const val DWD_CYCLE_HOURS = 6
@@ -314,6 +316,9 @@ class M1ForecastEngine internal constructor(
     private val sourceExecutor: ForecastSourceExecutor,
     private val orchestrator: ForecastSourceOrchestrator = ForecastSourceOrchestrator(),
     private val diagnostics: ForecastDiagnosticProbe = NoOpForecastDiagnosticProbe,
+    private val sourceDeadlineMillis: (ForecastProvider, ModelFamily) -> Long = { provider, _ ->
+        if (provider == ForecastProvider.OPEN_METEO) 45_000L else 120_000L
+    },
 ) {
     /**
      * Executes bounded network work synchronously. Android callers must invoke this off the main thread.
@@ -373,7 +378,7 @@ class M1ForecastEngine internal constructor(
                 try {
                     for (source in group) {
                         currentCoroutineContext().ensureActive()
-                        val result = execute(source, started)
+                        val result = executeBounded(source, started)
                         currentCoroutineContext().ensureActive()
                         completions.send(result)
                     }
@@ -410,6 +415,33 @@ class M1ForecastEngine internal constructor(
         val family: ModelFamily,
         val fetch: () -> SourceForecast,
     )
+
+    private suspend fun executeBounded(source: SourceAttempt, acquisitionStarted: Long): ForecastSourceResult {
+        val started = System.nanoTime()
+        val limit = sourceDeadlineMillis(source.provider, source.family)
+        require(limit > 0)
+        val acquired = withTimeoutOrNull(limit) {
+            val result = if (source.provider == ForecastProvider.OPEN_METEO) {
+                runInterruptible { attempt(source.provider, source.family, source.fetch) }
+            } else {
+                // Native work is not interrupted; discard a late result at its safe boundary.
+                attempt(source.provider, source.family, source.fetch)
+            }
+            currentCoroutineContext().ensureActive()
+            result
+        }
+        currentCoroutineContext().ensureActive()
+        val elapsed = (System.nanoTime() - started) / 1_000_000L
+        val result = if (acquired == null || elapsed >= limit) {
+            diagnostics.sourceFailure(source.provider, source.family, ForecastDiagnosticFailure(
+                ForecastDiagnosticStage.SOURCE_EXECUTION, ForecastDiagnosticFailureReason.IO_TIMEOUT_OR_INTERRUPTED,
+            ))
+            ForecastSourceResult.Failure(ForecastSourceIdentity(source.provider, source.family))
+        } else acquired
+        diagnostics.sourceTiming(source.provider, source.family, result is ForecastSourceResult.Success,
+            elapsed, (System.nanoTime() - acquisitionStarted) / 1_000_000L)
+        return result
+    }
 
     private fun execute(source: SourceAttempt, acquisitionStarted: Long = System.nanoTime()): ForecastSourceResult {
         val started = System.nanoTime()

@@ -208,7 +208,7 @@ class ForecastRepositoryTest {
         assertEquals(11L, receipt.foregroundTimingsMillis[ForegroundRefreshStage.LOCAL_EVIDENCE])
         assertEquals(22L, receipt.foregroundTimingsMillis[ForegroundRefreshStage.FORECAST_ACQUISITION])
         assertEquals(3L, receipt.foregroundTimingsMillis[ForegroundRefreshStage.FUSION])
-        assertEquals(ForegroundRefreshStage.entries.toSet(), receipt.foregroundTimingsMillis.keys)
+        assertEquals(ForegroundRefreshStage.entries.toSet() - ForegroundRefreshStage.FIRST_USABLE_PUBLICATION, receipt.foregroundTimingsMillis.keys)
         assertEquals(ForecastRefreshResult.Updated, repository.diagnose(coordinate, null, "UTC")?.refreshOutcome)
         assertEquals(1, diagnosticCalls)
         assertEquals(1, ordinaryCalls)
