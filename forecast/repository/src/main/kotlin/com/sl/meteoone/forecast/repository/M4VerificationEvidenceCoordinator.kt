@@ -149,6 +149,8 @@ internal class M4VerificationEvidenceCoordinator(
     private val wis2Source: M4FreshObservationSource? = null,
     private val individualRunSource: M4IndividualRunSource? = null,
     private val publicationHintSource: M4PublicationHintSource? = null,
+    private val diagnosticInserted: (Int) -> Unit = {},
+
 ) : M4VerificationEvidenceSource {
     private var attemptCoordinate: ForecastCoordinate? = null
     private val lastAttempts = mutableMapOf<Instant, Instant>()
@@ -178,8 +180,10 @@ internal class M4VerificationEvidenceCoordinator(
         elevationMeters: Int?,
         timeZoneId: String,
         evaluatedAt: Instant,
+        onInserted: (Int) -> Unit = {},
+        onCount: (Int) -> Unit = {},
     ) {
-        acquireEvidence(coordinate, elevationMeters, timeZoneId, evaluatedAt)
+        acquireEvidence(coordinate, elevationMeters, timeZoneId, evaluatedAt, onInserted, onCount)
     }
 
     private data class AcquiredEvidence(
@@ -192,11 +196,14 @@ internal class M4VerificationEvidenceCoordinator(
         elevationMeters: Int?,
         timeZoneId: String,
         evaluatedAt: Instant,
+        onInserted: (Int) -> Unit = diagnosticInserted,
+        onCount: (Int) -> Unit = {},
     ): AcquiredEvidence {
         currentCoroutineContext().ensureActive()
         val fromInclusive = evaluatedAt.minus(M4_SAMPLE_WINDOW)
         diagnostics.m4Stage(M4DiagnosticStage.HISTORY_READ)
         var history = historyStore.readSince(coordinate, fromInclusive)
+        onCount(history.size)
         diagnostics.m4StoredRuns(history.size)
         diagnostics.m4Stage(M4DiagnosticStage.OBSERVATION_READ)
         var observations = readBestStoredSeries(
@@ -243,9 +250,11 @@ internal class M4VerificationEvidenceCoordinator(
             val inserted = if (acquired.forecasts.isNotEmpty()) {
                 historyStore.archive(coordinate, acquired.forecasts).insertedRuns
             } else 0
+            onInserted(inserted)
             diagnostics.m4IndividualRunResults(acquired.forecasts.size, acquired.failedSources.size, inserted)
             diagnostics.m4Stage(M4DiagnosticStage.HISTORY_REREAD)
             history = historyStore.readSince(coordinate, fromInclusive)
+            onCount(history.size)
             diagnostics.m4StoredRuns(history.size)
         }
         val runsToAcquire = planRunsToAcquire(
@@ -286,12 +295,14 @@ internal class M4VerificationEvidenceCoordinator(
                 retained = acquired.forecasts.size - newForecasts.size,
                 skipped = alreadyCaptured.size,
             )
-            historyStore.archive(
+            val archived = historyStore.archive(
                 coordinate = coordinate,
                 forecasts = newForecasts,
             )
+            onInserted(archived.insertedRuns)
             diagnostics.m4Stage(M4DiagnosticStage.HISTORY_REREAD)
             history = historyStore.readSince(coordinate, fromInclusive)
+            onCount(history.size)
             diagnostics.m4StoredRuns(history.size)
         }
 
@@ -547,11 +558,12 @@ internal class M4VerificationMaintenance(
         elevationMeters: Int?,
         timeZoneId: String,
         evaluatedAt: Instant,
-    ) {
-        tryExclusive {
-            coordinator.catchUp(coordinate, elevationMeters, timeZoneId, evaluatedAt)
-        }
-    }
+        onInserted: (Int) -> Unit = {},
+        onCount: (Int) -> Unit = {},
+    ): Boolean = tryExclusive {
+        coordinator.catchUp(coordinate, elevationMeters, timeZoneId, evaluatedAt, onInserted, onCount)
+        true
+    } ?: false
 
     suspend fun <T> exclusive(block: suspend () -> T): T = mutex.withLock { block() }
 }
@@ -646,6 +658,7 @@ internal fun productionM4VerificationEvidenceCoordinator(
     historyStore: ForecastVerificationHistoryStore,
     observationStore: VerificationObservationStore,
     diagnostics: ForecastDiagnosticProbe = NoOpForecastDiagnosticProbe,
+    diagnosticInserted: (Int) -> Unit = {},
 ): M4VerificationEvidenceCoordinator {
     val exactRuns = ExactRunForecastAcquirer.default()
     val publicationHints = OpenMeteoPublicationHints.default()
@@ -669,6 +682,7 @@ internal fun productionM4VerificationEvidenceCoordinator(
         historyStore = historyStore,
         observationStore = observationStore,
         diagnostics = diagnostics,
+        diagnosticInserted = diagnosticInserted,
         wis2Source = M4FreshObservationSource { coordinate, elevation, start, end, stored ->
             val coroutine = currentCoroutineContext()
             wis2.acquire(wis2Catalog, coordinate, elevation, start, end, stored) { coroutine.ensureActive() }

@@ -337,7 +337,7 @@ class M1ForecastEngine internal constructor(
         location: ForecastLocation,
         generatedAt: Instant,
     ): M1ForecastEngineResult =
-        combine(planAttempts(location, generatedAt).map(::execute))
+        combine(planAttempts(location, generatedAt).map { execute(it) })
 
     /**
      * Acquires independent forecast data before returning a deferred fusion step.
@@ -357,11 +357,12 @@ class M1ForecastEngine internal constructor(
             timeZoneId = timeZoneId,
         )
         val attempts = planAttempts(location, generatedAt)
+        val started = System.nanoTime()
         val official = async(Dispatchers.IO) {
-            attempts.filter { it.provider != ForecastProvider.OPEN_METEO }.map(::execute)
+            attempts.filter { it.provider != ForecastProvider.OPEN_METEO }.map { execute(it, started) }
         }
         val openMeteo = async(Dispatchers.IO) {
-            attempts.filter { it.provider == ForecastProvider.OPEN_METEO }.map(::execute)
+            attempts.filter { it.provider == ForecastProvider.OPEN_METEO }.map { execute(it, started) }
         }
         val byIdentity = (official.await() + openMeteo.await()).associateBy { it.identity }
         val results = attempts.map { byIdentity.getValue(ForecastSourceIdentity(it.provider, it.family)) }
@@ -375,8 +376,16 @@ class M1ForecastEngine internal constructor(
         val fetch: () -> SourceForecast,
     )
 
-    private fun execute(source: SourceAttempt): ForecastSourceResult =
-        attempt(source.provider, source.family, source.fetch)
+    private fun execute(source: SourceAttempt, acquisitionStarted: Long = System.nanoTime()): ForecastSourceResult {
+        val started = System.nanoTime()
+        val result = attempt(source.provider, source.family, source.fetch)
+        diagnostics.sourceTiming(
+            source.provider, source.family, result is ForecastSourceResult.Success,
+            (System.nanoTime() - started) / 1_000_000L,
+            (System.nanoTime() - acquisitionStarted) / 1_000_000L,
+        )
+        return result
+    }
 
     private fun planAttempts(
         location: ForecastLocation,

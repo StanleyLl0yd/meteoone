@@ -21,6 +21,38 @@ class ForecastDiagnosticRecorderTest {
     private val now = Instant.parse("2026-10-14T08:00:00Z")
 
     @Test
+    fun foregroundTimingsAreSeparateFromExplicitDiagnostics() {
+        val recorder = RefreshDiagnosticRecorder()
+        recorder.startForeground()
+        recorder.sourceTiming(ForecastProvider.OPEN_METEO, ModelFamily.NOAA_GFS, true, 250, 300)
+        recorder.sourceTiming(ForecastProvider.DWD_OPEN_DATA, ModelFamily.DWD_ICON, false, 900, 1200)
+        recorder.finishForeground()
+        val passive = recorder.foregroundSourceText()
+        assertTrue(passive.contains("OPEN_METEO/NOAA_GFS success=true elapsedMs=250 completionMs=300"))
+        assertTrue(passive.contains("DWD_OPEN_DATA/DWD_ICON success=false elapsedMs=900 completionMs=1200"))
+        recorder.start()
+        recorder.sourceTiming(ForecastProvider.ECMWF_OPEN_DATA, ModelFamily.ECMWF_IFS, true, 1, 1)
+        recorder.finish(ForecastRefreshResult.Updated, now)
+        assertEquals(passive, recorder.foregroundSourceText())
+        recorder.startForeground()
+        recorder.discardForeground()
+        assertEquals(passive, recorder.foregroundSourceText())
+    }
+
+    @Test
+    fun automaticAttemptDoesNotInferInsertionsFromCountGrowth() {
+        val attempt = AutomaticHistoryAttempt(now)
+        attempt.recordCount(20)
+        attempt.recordCount(22)
+        assertEquals(0, attempt.inserted)
+        attempt.recordInserted(3)
+        assertEquals(null, attempt.after)
+        attempt.recordCount(21)
+        attempt.result = AutomaticHistoryResult.INSERTED
+        assertTrue(attempt.sanitizedText().contains("windowBefore=20 windowAfter=21 inserted=3 result=INSERTED"))
+    }
+
+    @Test
     fun wis2EvidenceUsesSeparateCountersAndSanitizedSourceLabel() {
         val recorder = RefreshDiagnosticRecorder()
         recorder.start()

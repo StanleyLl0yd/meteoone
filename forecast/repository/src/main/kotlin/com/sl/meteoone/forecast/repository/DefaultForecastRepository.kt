@@ -42,11 +42,13 @@ internal fun createAndroidForecastRepository(context: Context): ForecastReposito
         diagnostics = diagnostics,
     )
     val historyStore = ForecastSnapshotDatabase.openVerificationHistory(appContext)
+    val journal = HistoryInsertionJournal(appContext.getSharedPreferences("history_insertions", Context.MODE_PRIVATE))
     val coordinator = productionM4VerificationEvidenceCoordinator(
         context = appContext,
         historyStore = historyStore,
         observationStore = ForecastSnapshotDatabase.openVerificationObservations(appContext),
         diagnostics = diagnostics,
+        diagnosticInserted = { journal.record(HistoryInsertionPath.DIAGNOSTIC, it) },
     )
     val maintenance = M4VerificationMaintenance(coordinator)
     val delegate = M1ForecastRefreshSource(weightedEngine)
@@ -60,6 +62,7 @@ internal fun createAndroidForecastRepository(context: Context): ForecastReposito
         ),
         diagnosticRecorder = diagnostics,
         deliveredRunArchive = M4DeliveredRunArchive(historyStore),
+        insertionJournal = journal,
         foregroundSource = M4ForecastRefreshSource(
             coordinator = M4VerificationEvidenceSource { coordinate, elevation, _, at ->
                 coordinator.prepareStoredSamples(coordinate, elevation, at)
@@ -209,6 +212,7 @@ internal class DefaultForecastRepository(
     private val maintenance: M4VerificationMaintenance? = null,
     private val busyForegroundSource: ForecastRefreshSource? = null,
     private val deliveredRunArchive: M4DeliveredRunArchive? = null,
+    private val insertionJournal: HistoryInsertionJournal? = null,
 ) : ForecastRepository {
     private val freshnessRevision = MutableStateFlow(0L)
 
@@ -258,16 +262,23 @@ internal class DefaultForecastRepository(
         refreshMutex.withLock {
             val lockWait = elapsedMillis(started)
             withContext(ioDispatcher) {
-                if (maintenance != null && foregroundSource != null) {
-                    // Establish the evidence boundary before choosing the issue timestamp.
-                    maintenance.tryExclusive {
+                diagnosticRecorder?.startForeground()
+                try {
+                    val receipt = if (maintenance != null && foregroundSource != null) {
+                        // Establish the evidence boundary before choosing the issue timestamp.
+                        maintenance.tryExclusive {
+                            refreshOnce(coordinate, elevationMeters, timeZoneId, foregroundSource, lockWait)
+                        } ?: refreshOnce(
+                            coordinate, elevationMeters, timeZoneId,
+                            requireNotNull(busyForegroundSource), lockWait, evidenceBusy = true,
+                        )
+                    } else {
                         refreshOnce(coordinate, elevationMeters, timeZoneId, foregroundSource, lockWait)
-                    } ?: refreshOnce(
-                        coordinate, elevationMeters, timeZoneId,
-                        requireNotNull(busyForegroundSource), lockWait, evidenceBusy = true,
-                    )
-                } else {
-                    refreshOnce(coordinate, elevationMeters, timeZoneId, foregroundSource, lockWait)
+                    }
+                    diagnosticRecorder?.finishForeground()
+                    receipt
+                } finally {
+                    diagnosticRecorder?.discardForeground()
                 }
             }
         }
@@ -287,16 +298,36 @@ internal class DefaultForecastRepository(
         timeZoneId: String,
     ) {
         val worker = maintenance ?: return
-        try {
-            withContext(ioDispatcher) {
-                worker.catchUp(coordinate, elevationMeters, timeZoneId, clock.instant())
+        withContext(ioDispatcher) {
+            val attempt = AutomaticHistoryAttempt(clock.instant())
+            try {
+                val ran = worker.catchUp(
+                    coordinate, elevationMeters, timeZoneId, attempt.at,
+                    onInserted = { inserted ->
+                        attempt.recordInserted(inserted)
+                        insertionJournal?.record(HistoryInsertionPath.AUTOMATIC, inserted)
+                    },
+                    onCount = attempt::recordCount,
+                )
+                attempt.result = if (!ran) AutomaticHistoryResult.BUSY
+                    else if (attempt.inserted > 0) AutomaticHistoryResult.INSERTED
+                    else AutomaticHistoryResult.NO_NEW_RUNS
+            } catch (cancelled: CancellationException) {
+                attempt.result = AutomaticHistoryResult.CANCELLED
+                throw cancelled
+            } catch (_: Exception) {
+                attempt.result = AutomaticHistoryResult.FAILED
+            } catch (_: LinkageError) {
+                attempt.result = AutomaticHistoryResult.FAILED
+            } finally {
+                insertionJournal?.finish(attempt)
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // Historical catch-up must not invalidate a committed current forecast.
-        } catch (_: LinkageError) {
         }
+    }
+
+    override suspend fun passiveReport(): String = withContext(ioDispatcher) {
+        (insertionJournal?.report() ?: "History attribution: unavailable\n") +
+            (diagnosticRecorder?.foregroundSourceText() ?: "")
     }
 
     override suspend fun diagnose(
@@ -377,6 +408,10 @@ internal class DefaultForecastRepository(
                 if (measuring) timings[ForegroundRefreshStage.CACHE_WRITE] = elapsedMillis(writeStarted)
                 deliveredRunArchive?.let { archive ->
                     val capture = archive.capture(coordinate, result.sourceForecasts, clock.instant())
+                    insertionJournal?.record(
+                        if (measuring) HistoryInsertionPath.DELIVERY else HistoryInsertionPath.DIAGNOSTIC,
+                        capture.inserted,
+                    )
                     diagnosticRecorder?.m4DeliveredRunResults(capture)
                 }
                 ForecastRefreshReceipt(

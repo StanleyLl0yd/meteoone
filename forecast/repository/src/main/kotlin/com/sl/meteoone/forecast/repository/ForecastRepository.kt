@@ -32,6 +32,9 @@ interface ForecastRepository {
         timeZoneId: String,
     ) {}
 
+    /** Reads only already recorded, privacy-safe aggregate evidence. */
+    suspend fun passiveReport(): String = "History attribution: unavailable\n"
+
     /**
      * Explicit opt-in diagnostic refresh. Returns only transient aggregate evidence, or null when
      * a repository does not support diagnostics. Nothing is persisted or uploaded.

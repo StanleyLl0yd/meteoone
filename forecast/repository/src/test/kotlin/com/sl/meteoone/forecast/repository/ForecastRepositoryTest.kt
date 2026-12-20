@@ -50,6 +50,17 @@ class ForecastRepositoryTest {
     private val clock = Clock.fixed(generatedAt, ZoneOffset.UTC)
 
     @Test
+    fun passiveReportDoesNotRefreshOrReplaceCache() = runBlocking {
+        val store = FakeStore(initial = forecast(temperatureC = 8.0))
+        val repository = repository(store) { _, _, _, _ ->
+            error("passive reporting must not call a forecast source")
+        }
+        val first = repository.passiveReport()
+        assertEquals(first, repository.passiveReport())
+        assertEquals(0, store.replaceCount)
+    }
+
+    @Test
     fun observesCachedForecastBeforeAnyRefresh() = runBlocking {
         val cached = forecast(temperatureC = 8.0)
         val store = FakeStore(initial = cached)

@@ -326,6 +326,7 @@ internal fun MeteoOneApp(
                             diagnosticRunning = diagnosticRunning,
                             diagnosticReport = diagnosticReport,
                             foregroundTiming = foregroundTiming,
+                            readPassiveReport = repository::passiveReport,
                             onRunDiagnostics = {
                                 diagnosticTarget?.let(::runDiagnostics)
                             },
