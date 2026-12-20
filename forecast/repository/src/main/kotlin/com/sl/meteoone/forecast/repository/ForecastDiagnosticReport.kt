@@ -150,30 +150,51 @@ private fun ForecastDiagnosticFailure.sanitizedFields(): String =
     "stage=${stage.name} reason=${reason.name}" + (httpStatus?.let { " httpStatus=$it" } ?: "") +
         (observationEndpoint?.let { " endpoint=${it.name}" } ?: "")
 
-/** All state exists only during the user's one explicit diagnostic refresh. */
+/** Bounded process-local evidence for explicit diagnostics and ordinary refresh. */
 internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     private var active = false
     private var foregroundActive = false
-    private val foregroundSources = linkedMapOf<Pair<ForecastProvider, ModelFamily>, String>()
+    private data class ForegroundSourceTiming(
+        val succeeded: Boolean,
+        val elapsedMillis: Long,
+        val completionMillis: Long,
+    )
+
+    private val foregroundSources = linkedMapOf<Pair<ForecastProvider, ModelFamily>, ForegroundSourceTiming>()
+    private val foregroundFailures = mutableMapOf<Pair<ForecastProvider, ModelFamily>, ForecastDiagnosticFailure>()
+    private val foregroundHorizonResults = mutableMapOf<Pair<ForecastProvider, ModelFamily>, Boolean>()
     private var lastForegroundSources = ""
 
     @Synchronized
     fun startForeground() {
-        foregroundSources.clear()
+        clearForeground()
         foregroundActive = true
     }
 
     @Synchronized
     fun finishForeground() {
-        lastForegroundSources = foregroundSources.values.joinToString("\n", postfix = "\n")
+        lastForegroundSources = foregroundSources.entries.joinToString("\n", postfix = "\n") { (identity, timing) ->
+            val horizonUsable = foregroundHorizonResults[identity]
+            val failure = foregroundFailures[identity].takeIf { !timing.succeeded || horizonUsable == false }
+            "Foreground source: ${identity.first.name}/${identity.second.name} success=${timing.succeeded} " +
+                "elapsedMs=${timing.elapsedMillis} completionMs=${timing.completionMillis}" +
+                (horizonUsable?.let { " horizonUsable=$it" } ?: "") +
+                (failure?.let { " firstFailure: ${it.sanitizedFields()}" } ?: "")
+        }
         foregroundActive = false
-        foregroundSources.clear()
+        clearForeground()
     }
 
     @Synchronized
     fun discardForeground() {
         foregroundActive = false
+        clearForeground()
+    }
+
+    private fun clearForeground() {
         foregroundSources.clear()
+        foregroundFailures.clear()
+        foregroundHorizonResults.clear()
     }
 
     @Synchronized
@@ -181,10 +202,13 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
 
     @Synchronized
     override fun sourceTiming(provider: ForecastProvider, family: ModelFamily, succeeded: Boolean, elapsedMillis: Long, completionMillis: Long) {
-        if (foregroundActive) {
-            foregroundSources[provider to family] =
-                "Foreground source: ${provider.name}/${family.name} success=$succeeded elapsedMs=${elapsedMillis.coerceIn(0, MAX_DIAGNOSTIC_DURATION_MS)} " +
-                    "completionMs=${completionMillis.coerceIn(0, MAX_DIAGNOSTIC_DURATION_MS)}"
+        val identity = provider to family
+        if (foregroundActive && (identity in foregroundSources || foregroundSources.size < 8)) {
+            foregroundSources[identity] = ForegroundSourceTiming(
+                succeeded,
+                elapsedMillis.coerceIn(0, MAX_DIAGNOSTIC_DURATION_MS),
+                completionMillis.coerceIn(0, MAX_DIAGNOSTIC_DURATION_MS),
+            )
         }
     }
 
@@ -268,12 +292,23 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
 
     @Synchronized
     override fun sourceResult(provider: ForecastProvider, family: ModelFamily, succeeded: Boolean) {
-        if (active && sourceResults.size < 8) sourceResults[provider to family] = succeeded
+        val identity = provider to family
+        if (active && sourceResults.size < 8) sourceResults[identity] = succeeded
+    }
+
+    @Synchronized
+    override fun sourceHorizonResult(provider: ForecastProvider, family: ModelFamily, usable: Boolean) {
+        val identity = provider to family
+        if (foregroundActive && (identity in foregroundHorizonResults || foregroundHorizonResults.size < 8)) {
+            foregroundHorizonResults[identity] = usable
+        }
     }
 
     @Synchronized
     override fun sourceFailure(provider: ForecastProvider, family: ModelFamily, failure: ForecastDiagnosticFailure) {
-        if (active && sourceFailures.size < 8) sourceFailures.putIfAbsent(provider to family, failure)
+        val identity = provider to family
+        if (active && sourceFailures.size < 8) sourceFailures.putIfAbsent(identity, failure)
+        if (foregroundActive && foregroundFailures.size < 8) foregroundFailures.putIfAbsent(identity, failure)
     }
 
     @Synchronized
