@@ -131,6 +131,103 @@ class M1ForecastEngineTest {
     }
 
     @Test
+    fun fullHorizonPreviewDoesNotWaitForSlowOfficialGroup() = runBlocking {
+        val underlying = FakeForecastSourceExecutor()
+        val preview = CountDownLatch(1)
+        val executor = object : ForecastSourceExecutor by underlying {
+            override fun noaa(
+                modelRun: Instant, forecastHour: Int, coordinate: ForecastCoordinate,
+                location: ForecastLocation, generatedAt: Instant,
+            ): SourceForecast {
+                check(preview.await(5, TimeUnit.SECONDS)) { "Preview waited for the official group" }
+                return underlying.noaa(modelRun, forecastHour, coordinate, location, generatedAt)
+            }
+        }
+        val revisions = mutableListOf<M1ForecastEngineResult.Available>()
+        val prepared = M1ForecastEngine(executor).prepareForecast(
+            ForecastCoordinate(location.latitude, location.longitude),
+            location.elevationMeters, location.timeZoneId, generatedAt,
+            onPartial = { fuse ->
+                val result = assertIs<M1ForecastEngineResult.Available>(fuse())
+                assertEquals(72, result.forecast.hourly.size)
+                revisions += result
+                preview.countDown()
+            },
+        )
+        assertTrue(revisions.isNotEmpty())
+        assertTrue(revisions.first().successfulSources.all { it.provider == ForecastProvider.OPEN_METEO })
+        val final = assertIs<M1ForecastEngineResult.Available>(prepared())
+        assertEquals(6, final.successfulSources.size)
+        assertEquals(emptyList(), final.failedSources)
+    }
+
+    @Test
+    fun failedFirstBaselineDoesNotPreventLaterPreview() = runBlocking {
+        val missing = ForecastSourceIdentity(ForecastProvider.OPEN_METEO, ModelFamily.NOAA_GFS)
+        val executor = FakeForecastSourceExecutor(failures = setOf(missing))
+        val previews = mutableListOf<M1ForecastEngineResult.Available>()
+        val prepared = M1ForecastEngine(executor).prepareForecast(
+            ForecastCoordinate(location.latitude, location.longitude),
+            location.elevationMeters, location.timeZoneId, generatedAt,
+            onPartial = { fuse -> previews += assertIs<M1ForecastEngineResult.Available>(fuse()) },
+        )
+        assertTrue(previews.isNotEmpty())
+        assertTrue(previews.first().successfulSources.any {
+            it.provider == ForecastProvider.OPEN_METEO && it.modelFamily == ModelFamily.ECMWF_IFS
+        })
+        val final = assertIs<M1ForecastEngineResult.Available>(prepared())
+        assertEquals(listOf(m1Identity(missing.provider, missing.modelFamily)), final.failedSources)
+        assertEquals(72, final.forecast.hourly.size)
+    }
+
+    @Test
+    fun lateNormalizedResponseCannotEnterFinalFusion() = runBlocking {
+        val underlying = FakeForecastSourceExecutor()
+        val executor = object : ForecastSourceExecutor by underlying {
+            override fun openMeteo(
+                model: OpenMeteoModel, coordinate: ForecastCoordinate,
+                location: ForecastLocation, generatedAt: Instant,
+            ): SourceForecast {
+                if (model == OpenMeteoModel.NOAA_GFS_GLOBAL) {
+                    try {
+                        Thread.sleep(200)
+                    } catch (_: InterruptedException) {
+                        // Model an adapter which returns even after interruption.
+                    }
+                }
+                return underlying.openMeteo(model, coordinate, location, generatedAt)
+            }
+        }
+        val prepared = M1ForecastEngine(executor, sourceDeadlineMillis = { provider, family ->
+            if (provider == ForecastProvider.OPEN_METEO && family == ModelFamily.NOAA_GFS) 50L else 5_000L
+        }).prepareForecast(
+            ForecastCoordinate(location.latitude, location.longitude),
+            location.elevationMeters, location.timeZoneId, generatedAt,
+        )
+        val final = assertIs<M1ForecastEngineResult.Available>(prepared())
+        assertTrue(m1Identity(ForecastProvider.OPEN_METEO, ModelFamily.NOAA_GFS) in final.failedSources)
+        assertEquals(72, final.forecast.hourly.size)
+    }
+
+    @Test
+    fun cancellingSourceCancelsProgressiveAcquisition(): Unit = runBlocking {
+        val underlying = FakeForecastSourceExecutor()
+        val executor = object : ForecastSourceExecutor by underlying {
+            override fun openMeteo(
+                model: OpenMeteoModel, coordinate: ForecastCoordinate,
+                location: ForecastLocation, generatedAt: Instant,
+            ): SourceForecast = throw kotlinx.coroutines.CancellationException("test cancellation")
+        }
+        assertFailsWith<kotlinx.coroutines.CancellationException> {
+            M1ForecastEngine(executor).prepareForecast(
+                ForecastCoordinate(location.latitude, location.longitude),
+                location.elevationMeters, location.timeZoneId, generatedAt,
+                onPartial = { error("No full-horizon source completed") },
+            )
+        }
+    }
+
+    @Test
     fun dwdMissingCyclesUseAtMostTwoPreviousRunsWithoutChangingValidTime() {
         val executor = FakeForecastSourceExecutor(dwdHttpFailures = listOf(404, 404))
         val available = assertIs<M1ForecastEngineResult.Available>(

@@ -156,10 +156,11 @@
     <string name="settings_project_body">MeteoOne is developed in a public GitHub repository. Project architecture, privacy documentation, security policy, and release controls are maintained there.</string>
     <string name="settings_open_project">Open project repository</string>
     <string name="diagnostics_title">Device diagnostics (M4)</string>
-    <string name="diagnostics_privacy">Only runs when requested. A manual forecast refresh collects aggregate source, native decoder and verification outcomes in memory. No location, station IDs, raw responses or diagnostic uploads. Clear the result after copying if needed.</string>
+    <string name="diagnostics_privacy">Copy the recorded aggregate report without a network request. Ordinary refreshes record source timings and counts of new historical runs. The latest automatic catch-up summary is stored locally. Detailed diagnostics require a separate manual refresh. No coordinates, station IDs, raw responses or uploads.</string>
     <string name="diagnostics_run">Run one diagnostic refresh</string>
     <string name="diagnostics_running">Diagnostic refresh in progress…</string>
     <string name="diagnostics_select_location">Select a forecast location first.</string>
     <string name="diagnostics_copy">Copy sanitized report</string>
     <string name="diagnostics_clear">Clear report</string>
+    <string name="forecast_preliminary">Preliminary forecast</string>
 </resources>

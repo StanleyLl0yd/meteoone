@@ -32,6 +32,9 @@ interface ForecastRepository {
         timeZoneId: String,
     ) {}
 
+    /** Reads only already recorded, privacy-safe aggregate evidence. */
+    suspend fun passiveReport(): String = "History attribution: unavailable\n"
+
     /**
      * Explicit opt-in diagnostic refresh. Returns only transient aggregate evidence, or null when
      * a repository does not support diagnostics. Nothing is persisted or uploaded.
@@ -69,6 +72,9 @@ data class ForecastCacheState(
     val freshness: ForecastFreshness,
     val sourceForecasts: List<SourceForecast> = emptyList(),
     val failedSources: List<ForecastSourceIdentity> = emptyList(),
+    val publicationSequence: Long? = null,
+    val publishedAt: Instant? = null,
+    val preliminary: Boolean = false,
 ) {
     init {
         val successful = sourceForecasts.map { source ->
@@ -86,7 +92,7 @@ data class ForecastCacheState(
     }
 
     val shouldRefresh: Boolean
-        get() = freshness != ForecastFreshness.FRESH
+        get() = preliminary || freshness != ForecastFreshness.FRESH
 }
 
 enum class ForecastFreshness {
@@ -100,9 +106,11 @@ data class ForecastRefreshReceipt(
     val generatedAt: Instant? = null,
     val foregroundTimingsMillis: Map<ForegroundRefreshStage, Long> = emptyMap(),
     val foregroundEvidenceBusy: Boolean = false,
+    val publicationSequence: Long? = null,
+    val hadUsableCache: Boolean? = null,
 )
 
-enum class ForegroundRefreshStage { LOCK_WAIT, LOCAL_EVIDENCE, FORECAST_ACQUISITION, FUSION, CACHE_WRITE }
+enum class ForegroundRefreshStage { LOCK_WAIT, LOCAL_EVIDENCE, FORECAST_ACQUISITION, FUSION, CACHE_WRITE, FIRST_USABLE_PUBLICATION }
 
 sealed interface ForecastRefreshResult {
     data object Updated : ForecastRefreshResult

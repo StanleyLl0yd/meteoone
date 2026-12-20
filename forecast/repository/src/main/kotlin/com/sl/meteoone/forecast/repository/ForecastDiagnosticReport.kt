@@ -153,6 +153,41 @@ private fun ForecastDiagnosticFailure.sanitizedFields(): String =
 /** All state exists only during the user's one explicit diagnostic refresh. */
 internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     private var active = false
+    private var foregroundActive = false
+    private val foregroundSources = linkedMapOf<Pair<ForecastProvider, ModelFamily>, String>()
+    private var lastForegroundSources = ""
+
+    @Synchronized
+    fun startForeground() {
+        foregroundSources.clear()
+        foregroundActive = true
+    }
+
+    @Synchronized
+    fun finishForeground() {
+        lastForegroundSources = foregroundSources.values.joinToString("\n", postfix = "\n")
+        foregroundActive = false
+        foregroundSources.clear()
+    }
+
+    @Synchronized
+    fun discardForeground() {
+        foregroundActive = false
+        foregroundSources.clear()
+    }
+
+    @Synchronized
+    fun foregroundSourceText(): String = lastForegroundSources
+
+    @Synchronized
+    override fun sourceTiming(provider: ForecastProvider, family: ModelFamily, succeeded: Boolean, elapsedMillis: Long, completionMillis: Long) {
+        if (foregroundActive) {
+            foregroundSources[provider to family] =
+                "Foreground source: ${provider.name}/${family.name} success=$succeeded elapsedMs=${elapsedMillis.coerceIn(0, MAX_DIAGNOSTIC_DURATION_MS)} " +
+                    "completionMs=${completionMillis.coerceIn(0, MAX_DIAGNOSTIC_DURATION_MS)}"
+        }
+    }
+
     override val collecting: Boolean
         @Synchronized get() = active
     private val sourceResults = linkedMapOf<Pair<ForecastProvider, ModelFamily>, Boolean>()

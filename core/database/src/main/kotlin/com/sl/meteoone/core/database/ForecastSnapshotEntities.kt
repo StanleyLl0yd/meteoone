@@ -205,6 +205,25 @@ internal data class ForecastFailedSourceEntity(
     val modelFamily: String,
 )
 
+@Entity(
+    tableName = "forecast_publications",
+    foreignKeys = [ForeignKey(
+        entity = ForecastSnapshotEntity::class,
+        parentColumns = ["coordinate_key"],
+        childColumns = ["snapshot_key"],
+        onDelete = ForeignKey.CASCADE,
+    )],
+    indices = [Index(value = ["snapshot_key"], unique = true), Index(value = ["target_key", "sequence"])],
+)
+internal data class ForecastPublicationEntity(
+    @PrimaryKey(autoGenerate = true) val sequence: Long = 0,
+    @ColumnInfo(name = "snapshot_key") val snapshotKey: String,
+    @ColumnInfo(name = "target_key") val targetKey: String,
+    @ColumnInfo(name = "published_at_epoch_second") val publishedAtEpochSecond: Long,
+    @ColumnInfo(name = "published_at_nano") val publishedAtNano: Int,
+    val preliminary: Boolean,
+)
+
 internal data class ForecastSnapshotWithEvidence(
     @Embedded
     val snapshot: ForecastSnapshotEntity,
@@ -228,4 +247,6 @@ internal data class ForecastSnapshotWithEvidence(
         entityColumn = "coordinate_key",
     )
     val failedSources: List<ForecastFailedSourceEntity>,
+    @Relation(parentColumn = "coordinate_key", entityColumn = "snapshot_key")
+    val publication: ForecastPublicationEntity? = null,
 )

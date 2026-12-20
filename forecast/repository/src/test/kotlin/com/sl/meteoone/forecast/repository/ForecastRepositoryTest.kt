@@ -50,6 +50,99 @@ class ForecastRepositoryTest {
     private val clock = Clock.fixed(generatedAt, ZoneOffset.UTC)
 
     @Test
+    fun cancelledProgressiveRefreshCannotReplaceLaterPublication() = runBlocking {
+        val store = FakeStore(versioned = true)
+        val preview = available(forecast(temperatureC = 8.0))
+        val final = available(forecast(temperatureC = 12.0))
+        val entered = CompletableDeferred<Unit>()
+        var attempts = 0
+        val source = object : ForecastRefreshSource {
+            override suspend fun forecast(coordinate: ForecastCoordinate, elevationMeters: Int?, timeZoneId: String, generatedAt: Instant) = final
+            override suspend fun forecastProgressively(
+                coordinate: ForecastCoordinate, elevationMeters: Int?, timeZoneId: String, generatedAt: Instant,
+                onTiming: (ForegroundRefreshStage, Long) -> Unit,
+                onPartial: suspend (ForecastRefreshSourceResult.Available) -> Unit,
+            ): ForecastRefreshSourceResult {
+                if (++attempts == 1) {
+                    onPartial(preview)
+                    entered.complete(Unit)
+                    awaitCancellation()
+                }
+                return final
+            }
+        }
+        val repo = DefaultForecastRepository(store, source, clock = clock, foregroundSource = source)
+        val first = launch { repo.refresh(coordinate, null, "UTC") }
+        withTimeout(5_000) {
+            entered.await()
+            first.cancelAndJoin()
+            assertEquals(ForecastRefreshResult.Updated, repo.refresh(coordinate, null, "UTC"))
+        }
+        assertEquals(listOf(true, false), store.publications)
+        assertEquals(final.forecast, store.read(coordinate)?.forecast)
+    }
+
+    @Test
+    fun preliminaryPublicationIsVisibleBeforeFinalAndNotUsedToReplaceUsableCache() = runBlocking {
+        val preview = available(forecast(temperatureC = 8.0))
+        val final = available(forecast(temperatureC = 12.0))
+        for (initial in listOf(null, forecast(temperatureC = 3.0))) {
+            val store = FakeStore(initial = initial, versioned = true)
+            val source = object : ForecastRefreshSource {
+                override suspend fun forecast(coordinate: ForecastCoordinate, elevationMeters: Int?, timeZoneId: String, generatedAt: Instant) = final
+                override suspend fun forecastProgressively(
+                    coordinate: ForecastCoordinate, elevationMeters: Int?, timeZoneId: String, generatedAt: Instant,
+                    onTiming: (ForegroundRefreshStage, Long) -> Unit,
+                    onPartial: suspend (ForecastRefreshSourceResult.Available) -> Unit,
+                ): ForecastRefreshSourceResult {
+                    onPartial(preview)
+                    assertEquals(true, store.read(coordinate)?.publication?.preliminary)
+                    assertEquals(preview.forecast, store.read(coordinate)?.forecast)
+                    return final
+                }
+            }
+            val repo = DefaultForecastRepository(store, source, clock = clock, foregroundSource = source)
+            val receipt = repo.refreshWithReceipt(coordinate, null, "UTC")
+            assertEquals(ForecastRefreshResult.Updated, receipt.outcome)
+            assertEquals(initial != null, receipt.hadUsableCache)
+            assertEquals(final.forecast, store.read(coordinate)?.forecast)
+            assertEquals(if (initial == null) listOf(true, false) else listOf(false), store.publications)
+        }
+    }
+
+    @Test
+    fun passiveReportDoesNotRefreshOrReplaceCache() = runBlocking {
+        val store = FakeStore(initial = forecast(temperatureC = 8.0))
+        val preferences = TestHistoryPreferences()
+        val journal = HistoryInsertionJournal(preferences.value)
+        journal.record(HistoryInsertionPath.DELIVERY, 1)
+        journal.record(HistoryInsertionPath.AUTOMATIC, 3)
+        journal.record(HistoryInsertionPath.DIAGNOSTIC, 2)
+        val attempt = AutomaticHistoryAttempt(generatedAt)
+        attempt.recordCount(20)
+        attempt.recordInserted(3)
+        attempt.recordCount(23)
+        attempt.result = AutomaticHistoryResult.INSERTED
+        journal.finish(attempt)
+        val writesBefore = preferences.writes
+        val repository = DefaultForecastRepository(
+            store = store,
+            refreshSource = ForecastRefreshSource { _, _, _, _ ->
+                error("passive reporting must not call a forecast source")
+            },
+            insertionJournal = HistoryInsertionJournal(preferences.value),
+        )
+        val first = repository.passiveReport()
+        assertTrue(first.contains("M4 DELIVERY: 1"))
+        assertTrue(first.contains("M4 AUTOMATIC: 3"))
+        assertTrue(first.contains("M4 DIAGNOSTIC: 2"))
+        assertTrue(first.contains("windowBefore=20 windowAfter=23 inserted=3 result=INSERTED"))
+        assertEquals(first, repository.passiveReport())
+        assertEquals(writesBefore, preferences.writes)
+        assertEquals(0, store.replaceCount)
+    }
+
+    @Test
     fun observesCachedForecastBeforeAnyRefresh() = runBlocking {
         val cached = forecast(temperatureC = 8.0)
         val store = FakeStore(initial = cached)
@@ -150,7 +243,7 @@ class ForecastRepositoryTest {
         assertEquals(11L, receipt.foregroundTimingsMillis[ForegroundRefreshStage.LOCAL_EVIDENCE])
         assertEquals(22L, receipt.foregroundTimingsMillis[ForegroundRefreshStage.FORECAST_ACQUISITION])
         assertEquals(3L, receipt.foregroundTimingsMillis[ForegroundRefreshStage.FUSION])
-        assertEquals(ForegroundRefreshStage.entries.toSet(), receipt.foregroundTimingsMillis.keys)
+        assertEquals(ForegroundRefreshStage.entries.toSet() - ForegroundRefreshStage.FIRST_USABLE_PUBLICATION, receipt.foregroundTimingsMillis.keys)
         assertEquals(ForecastRefreshResult.Updated, repository.diagnose(coordinate, null, "UTC")?.refreshOutcome)
         assertEquals(1, diagnosticCalls)
         assertEquals(1, ordinaryCalls)
@@ -759,6 +852,7 @@ private class FakeStore(
     initialFailed: List<StoredForecastSourceIdentity> = emptyList(),
     private val failReplace: Boolean = false,
     private val publishReplacement: Boolean = true,
+    private val versioned: Boolean = false,
 ) : ForecastSnapshotStore {
     private val state = MutableStateFlow(
         initial?.let { StoredForecastSnapshot(it, initialSources, initialFailed) },
@@ -777,6 +871,20 @@ private class FakeStore(
 
     override suspend fun read(coordinate: ForecastCoordinate): StoredForecastSnapshot? = state.value
 
+    override val supportsPublications: Boolean get() = versioned
+    val publications = mutableListOf<Boolean>()
+
+    override suspend fun publish(
+        coordinate: ForecastCoordinate, forecast: FusedForecast, sourceForecasts: List<SourceForecast>,
+        failedSources: List<StoredForecastSourceIdentity>, publishedAt: Instant, preliminary: Boolean,
+    ): com.sl.meteoone.core.database.StoredForecastPublication? {
+        if (!versioned) return super.publish(coordinate, forecast, sourceForecasts, failedSources, publishedAt, preliminary)
+        publications += preliminary
+        val publication = com.sl.meteoone.core.database.StoredForecastPublication(publications.size.toLong(), publishedAt, preliminary)
+        state.value = StoredForecastSnapshot(forecast, sourceForecasts, failedSources, publication)
+        return publication
+    }
+
     override suspend fun replace(
         coordinate: ForecastCoordinate,
         forecast: FusedForecast,
@@ -792,4 +900,39 @@ private class FakeStore(
             state.value = StoredForecastSnapshot(forecast, sourceForecasts, failedSources)
         }
     }
+}
+
+private class TestHistoryPreferences {
+    private val values = mutableMapOf<String, Any>()
+    var writes = 0
+        private set
+
+    val value: android.content.SharedPreferences = proxy(android.content.SharedPreferences::class.java) { _, method, args ->
+        when (method.name) {
+            "getLong", "getString" -> values[args[0] as String] ?: args[1]
+            "edit" -> {
+                val pending = mutableMapOf<String, Any>()
+                proxy(android.content.SharedPreferences.Editor::class.java) { editor, call, fields ->
+                    when (call.name) {
+                        "putLong", "putString" -> {
+                            pending[fields[0] as String] = requireNotNull(fields[1])
+                            editor
+                        }
+                        "apply" -> {
+                            values.putAll(pending)
+                            writes++
+                            null
+                        }
+                        else -> error("Unexpected preferences editor call: ${call.name}")
+                    }
+                }
+            }
+            else -> error("Unexpected preferences call: ${method.name}")
+        }
+    }
+
+    private fun <T> proxy(
+        type: Class<T>,
+        handler: java.lang.reflect.InvocationHandler,
+    ): T = type.cast(java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type), handler))
 }
