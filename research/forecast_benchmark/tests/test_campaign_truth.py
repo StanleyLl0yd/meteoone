@@ -70,8 +70,9 @@ class CampaignTruthTest(unittest.TestCase):
             writer.writeheader()
             writer.writerow(self.coverage)
 
-    def evaluate(self):
-        return verify_and_score(self.directory, self.issues, self.plan, ANCHOR, "c" * 64)
+    def evaluate(self, as_of=None):
+        return verify_and_score(self.directory, self.issues, self.plan, ANCHOR, "c" * 64,
+                                as_of=as_of or self.end + timedelta(hours=1))
 
     def test_final_and_preliminary_separate_missing_grids_preserved(self):
         result = self.evaluate()
@@ -90,6 +91,48 @@ class CampaignTruthTest(unittest.TestCase):
         self.write_coverage()
         with self.assertRaises(ValueError):
             self.evaluate()
+
+    def test_immature_grid_remains_explicit_after_deadline(self):
+        self.coverage["latest_raw_at"] = (self.end - timedelta(seconds=1)).isoformat()
+        self.write_coverage()
+        _, deadline = collection_period(self.captures)
+        result = self.evaluate(as_of=deadline)
+        berlin = result["grids"][0]
+        self.assertEqual(berlin["truth_status"], "ARCHIVE_IMMATURE_AT_DEADLINE")
+        self.assertTrue(berlin["final_publication_present"])
+        self.assertIsNone(berlin["final"])
+        self.assertEqual(berlin["observed_preliminary_count"], 1)
+        self.assertEqual(berlin["preliminary_revisions"], [])
+        self.assertEqual(result["grids"][1]["truth_status"], "NO_PUBLICATION")
+
+    def test_mature_grid_scored_even_when_other_grid_is_stale(self):
+        # Add a real publication record for the second grid but no eligible truth.
+        other = parse_issue(fixtures.issue(), self.plan, ANCHOR, FROZEN)[1]
+        self.issues = (self.issues[0], other, *self.issues[2:])
+        captures = truth_captures(self.issues)
+        windows = truth_windows(captures)
+        data = "".join(f"{g}\t{s}\t{a.isoformat()}\t{b.isoformat()}\n"
+                       for g, s, a, b in windows).encode()
+        (self.directory / "windows.tsv").write_bytes(data)
+        self.manifest["windows_sha256"] = digest(data)
+        for name, (url, _) in expected_files(captures).items():
+            if name not in self.manifest["files"]:
+                raw = b"other archive"
+                (self.directory / name).write_bytes(raw)
+                self.manifest["files"][name] = {"url": url, "bytes": len(raw), "sha256": digest(raw)}
+        self.write_manifest()
+        with (self.directory / "coverage.tsv").open("a", newline="") as fp:
+            writer = csv.DictWriter(fp, fieldnames=COVERAGE_COLUMNS, delimiter="\t")
+            writer.writerow({"grid": other.grid, "station_id": GRIDS[other.grid][3],
+                             "distance_km": "4", "latest_raw_at": (FROZEN - timedelta(days=1)).isoformat(),
+                             "retained_raw": 0, "surface_count": 0, "precipitation_count": 0})
+        with self.assertRaisesRegex(ValueError, "progressed"):
+            self.evaluate()
+        _, deadline = collection_period(captures)
+        result = self.evaluate(as_of=deadline)
+        self.assertIsNotNone(result["grids"][0]["final"])
+        self.assertIsNone(result["grids"][1]["final"])
+        self.assertEqual(result["grids"][1]["truth_status"], "ARCHIVE_IMMATURE_AT_DEADLINE")
 
     def test_rejects_catalogue_replacement_even_with_updated_manifest(self):
         raw = b"replacement catalogue"

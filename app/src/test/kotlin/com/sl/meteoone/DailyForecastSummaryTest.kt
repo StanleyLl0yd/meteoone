@@ -109,6 +109,28 @@ class DailyForecastSummaryTest {
         assertEquals(items.first().weather.time, summary.representativeTime)
     }
 
+    @Test
+    fun currentHourAndDailyRangeStayConsistentAcrossMidnightAndRevisions() {
+        val midnight = LocalDateTime.of(2026, 12, 21, 0, 0)
+        val now = midnight.minusMinutes(40).atZone(helsinki).toInstant()
+        for (firstTemperature in listOf(0.9, 0.8)) {
+            val items = (0L until 72L).map { hour ->
+                fusedPoint(
+                    localDateTime = midnight.plusHours(hour),
+                    temperatureC = if (hour < 24) firstTemperature + hour / 10.0 else 3.9,
+                )
+            }
+            val current = requireNotNull(selectCurrentForecastHour(items, now))
+            val summaries = buildDailyForecastSummaries(items, helsinki.id)
+
+            assertEquals(items.first(), current)
+            assertEquals(firstTemperature, requireNotNull(current.weather.temperatureC), 0.0)
+            assertEquals(listOf("2026-12-21", "2026-12-22", "2026-12-23"), summaries.map { it.date.toString() })
+            assertEquals(firstTemperature, requireNotNull(summaries.first().minimumTemperatureC), 0.0)
+            assertEquals(3.9, requireNotNull(summaries[1].minimumTemperatureC), 0.0)
+        }
+    }
+
     private fun fusedPoint(
         localDateTime: LocalDateTime,
         temperatureC: Double?,

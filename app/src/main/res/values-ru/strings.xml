@@ -56,6 +56,7 @@
     <string name="status_target_save_failed">Не удалось сохранить место прогноза.</string>
     <string name="status_location_permission_required">Для этого действия требуется разрешение на приблизительное местоположение.</string>
     <string name="status_location_provider_unavailable">Сетевое определение приблизительного местоположения недоступно. Проверьте службы геолокации.</string>
+    <string name="status_location_recent_cache">Использовано недавнее местоположение из кэша устройства, а не новое определение.</string>
     <string name="status_location_timeout">Время ожидания местоположения истекло. Попробуйте ещё раз.</string>
     <string name="status_location_cancelled">Запрос местоположения отменён.</string>
     <string name="status_location_failed">Устройство не смогло определить приблизительное местоположение.</string>

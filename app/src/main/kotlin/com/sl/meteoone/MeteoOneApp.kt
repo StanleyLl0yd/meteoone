@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.sl.meteoone.core.location.AndroidCurrentLocationClient
 import com.sl.meteoone.core.location.CurrentLocationResult
 import com.sl.meteoone.core.location.LocationRequestHandle
+import com.sl.meteoone.core.model.ForecastCoordinate
 import com.sl.meteoone.core.model.ForecastTarget
 import com.sl.meteoone.core.model.FusedHourlyForecast
 import com.sl.meteoone.core.model.ModelAgreement
@@ -82,6 +83,7 @@ internal fun MeteoOneApp(
     val scope = rememberCoroutineScope()
     var operation by remember { mutableStateOf<ForecastOperation>(ForecastOperation.Idle) }
     var locationRequest by remember { mutableStateOf<LocationRequestHandle?>(null) }
+    var recentCachedLocation by remember { mutableStateOf<ForecastCoordinate?>(null) }
     var destination by remember { mutableStateOf(ProductDestination.FORECAST) }
     var diagnosticRunning by remember { mutableStateOf(false) }
     var diagnosticReport by remember { mutableStateOf<ForecastDiagnosticReport?>(null) }
@@ -156,7 +158,6 @@ internal fun MeteoOneApp(
     fun requestCurrentApproximateLocation() {
         if (operation.isBusy || diagnosticRunning) return
         foregroundTracker.cancel()
-        foregroundTiming = null
         operation = ForecastOperation.Locating
         locationRequest?.cancel()
         locationRequest = locationClient.requestCurrentLocation { result ->
@@ -176,6 +177,7 @@ internal fun MeteoOneApp(
                         operation = ForecastOperation.TargetPersistenceFailed
                         return@launch
                     }
+                    recentCachedLocation = target.coordinate.takeIf { result.fromRecentCache }
                     operation = ForecastOperation.Idle
                     refresh(target)
                 }
@@ -294,6 +296,7 @@ internal fun MeteoOneApp(
                                 target = target,
                                 repository = repository,
                                 operation = operation,
+                                fromRecentLocationCache = recentCachedLocation == target.coordinate,
                                 onRefresh = { load -> refresh(target, load) },
                                 onSnapshotObserved = { snapshot ->
                                     recordForegroundTiming(foregroundTracker.snapshotObserved(snapshot.forecast.generatedAt, snapshot.publicationSequence))
@@ -383,6 +386,7 @@ private fun TargetForecastContent(
     target: ForecastTarget,
     repository: ForecastRepository,
     operation: ForecastOperation,
+    fromRecentLocationCache: Boolean,
     onRefresh: (CacheLoadState) -> Unit,
     onSnapshotObserved: (ForecastCacheState) -> Unit,
     onSnapshotComposed: (ForecastCacheState) -> Unit,
@@ -426,6 +430,13 @@ private fun TargetForecastContent(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (fromRecentLocationCache) {
+            Text(
+                text = stringResource(R.string.status_location_recent_cache),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Spacer(Modifier.height(8.dp))
 
         Column(

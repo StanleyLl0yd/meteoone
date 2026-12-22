@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import csv
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .campaign import hex_digest
@@ -41,7 +41,7 @@ def collection_period(captures):
     return end, end + MATURITY_GRACE
 
 
-def verify_and_score(directory: Path, issues, plan, slot, capture_sha):
+def verify_and_score(directory: Path, issues, plan, slot, capture_sha, *, as_of=None):
     """Fail closed until the declared windows are actually mature; no implicit backfill."""
     captures = truth_captures(issues)
     require(captures, "No actual publication to evaluate")
@@ -60,9 +60,10 @@ def verify_and_score(directory: Path, issues, plan, slot, capture_sha):
             and manifest["slot_date"] == slot.isoformat()
             and manifest["windows_sha256"] == digest(window_data),
             "Truth manifest identity differs from campaign capture")
+    as_of = as_of or datetime.now(timezone.utc)
     collected = utc(manifest["collected_at"])
     earliest, deadline = collection_period(captures)
-    require(earliest <= collected < deadline, "Truth collected outside declared maturity period")
+    require(earliest <= collected < deadline and collected <= as_of, "Truth collected outside declared maturity period")
     files = expected_files(captures)
     require(set(manifest["files"]) == set(files), "Unexpected raw truth payload set")
     for name, (url, limit) in files.items():
@@ -80,22 +81,30 @@ def verify_and_score(directory: Path, issues, plan, slot, capture_sha):
     coverage = list(reader)
     require([row["grid"] for row in coverage] == [window[0] for window in windows],
             "Missing or unexpected coverage grid")
+    mature = set()
     for row, (grid, station, _, end) in zip(coverage, windows, strict=True):
         require(None not in row and all(v is not None for v in row.values()), "Malformed coverage row")
         distance = finite(float(row["distance_km"]))
         require(row["station_id"] == station and 0 <= distance <= 75, "Invalid truth station/distance")
-        require(bool(row["latest_raw_at"]) and end <= utc(row["latest_raw_at"]) <= collected,
-                "GHCNh archive has not progressed beyond the declared verification window")
+        latest = utc(row["latest_raw_at"]) if row["latest_raw_at"] else None
+        require(latest is None or latest <= collected, "Raw truth timestamp after collection")
+        if latest is not None and latest >= end:
+            mature.add(grid)
         retained, surface, precip = (int(row[key]) for key in ("retained_raw", "surface_count", "precipitation_count"))
         require(0 <= surface <= retained and 0 <= precip <= retained * len(DURATIONS), "Invalid coverage counts")
         require(surface == len(truth[grid].surface) and precip == len(truth[grid].precipitation),
                 "Normalized truth and coverage counts differ")
+        require(latest is not None or retained == 0, "Missing latest raw timestamp with retained observations")
 
+    # No partial outcome until the predeclared deadline; do not let a known stale
+    # station erase valid independent evidence from other grids after the deadline.
+    require(len(mature) == len(windows) or as_of >= deadline,
+            "GHCNh archive has not progressed beyond the declared verification window")
     results = []
     for issue in issues:
         final = None
         previews = []
-        for revision in issue.publications:
+        for revision in issue.publications if issue.grid in mature else ():
             capture = revision.capture
             end = capture.times[-1] + TOLERANCE + timedelta(seconds=1)
             grid_truth = truth[issue.grid]
@@ -109,9 +118,14 @@ def verify_and_score(directory: Path, issues, plan, slot, capture_sha):
                 previews.append(result)
             else:
                 final = result
-        results.append({"grid": issue.grid, "outcome": issue.outcome, "final": final,
-                        "preliminary_revisions": previews})
+        status = ("MATURE" if issue.grid in mature else
+                  "ARCHIVE_IMMATURE_AT_DEADLINE" if issue.publications else "NO_PUBLICATION")
+        results.append({"grid": issue.grid, "outcome": issue.outcome, "truth_status": status,
+                        "final_publication_present": issue.final is not None,
+                        "observed_preliminary_count": sum(revision.preliminary for revision in issue.publications),
+                        "final": final, "preliminary_revisions": previews})
     return {"slot_date": slot.isoformat(), "capture_sha256": capture_sha,
             "source_manifest_sha256": digest(raw_manifest), "normalized_truth_sha256": truth_digest,
             "coverage_sha256": digest(coverage_raw), "coverage": coverage,
+            "maturity_deadline": deadline.isoformat(), "evaluated_at": as_of.isoformat(),
             "grids": results}

@@ -52,3 +52,24 @@ It reads the pinned catalogue and annual files (including across UTC year bounda
 preserves original production QC and exact accumulation intervals, and exports normalized
 truth and actual latest raw timestamps. A manifest alone does not demonstrate maturity.
 A malformed, partially downloaded or immature bundle is not eligible for scoring.
+
+Catalogue qualification on 2026-12-22 found all four fixed stations within 4 km.
+The availability probe found that Chicago's selected annual archive had not progressed
+since 2026-01-14; the other three reached 2026-12-19. Keep the fixed stations:
+a stale archive is evidence of missingness, not a licence to substitute a station.
+
+Before the maturity deadline, scoring still requires all published grids to be mature.
+If the deadline expires, only a complete verified bundle collected before that deadline
+may be evaluated, with scores restricted to grids whose raw archives reached the window
+end. Immature grids retain publication status and preview counts but receive no scores.
+Select the last successfully collected complete bundle before the deadline if no earlier
+fully mature bundle was obtained; retain all attempt hashes and reasons, and do not
+inspect scores while selecting. Report no-capture and no-publication slots explicitly.
+
+`campaign_evaluate` emits one exclusively created, identity-bound slot report.
+`campaign_summary.summarize` accepts all six ordered terminal slot outcomes, retains
+missingness and uses only the final publication per grid. Its descriptive deltas
+weight each issue day equally after averaging grid-level absolute/vector errors within
+that day, stratified by grid, parameter, lead, method and accumulation duration.
+Correlated 72-hour windows and spatial dependence preclude independent-hour inference;
+the small campaign does not establish a universal accuracy gain.
