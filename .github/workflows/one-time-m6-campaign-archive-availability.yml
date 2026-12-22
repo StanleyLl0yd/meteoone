@@ -1,0 +1,47 @@
+name: M6 fixed GHCNh archive availability
+on:
+  push:
+    branches: [probe/m6-campaign-catalog]
+    paths: [.github/workflows/one-time-m6-campaign-archive-availability.yml]
+permissions: {}
+jobs:
+  availability:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check fixed archive identities without scoring
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import csv, io, json
+          from datetime import datetime, timezone
+          from research.forecast_benchmark.campaign import GRIDS
+          from research.forecast_benchmark.prospective import TRUTH_ROOT, require, utc
+          from research.forecast_benchmark.prospective_truth import fetch
+          year = datetime.now(timezone.utc).year
+          for grid, (_, _, _, station) in GRIDS.items():
+              name = f"GHCNh_{station}_{year}.psv"
+              raw, metadata = fetch(f"{TRUTH_ROOT}/access/by-year/{year}/psv/{name}", 32 * 1024 * 1024)
+              rows = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")), delimiter="|")
+              columns = {key.lower(): key for key in rows.fieldnames}
+              station_col = columns.get("station_id") or columns["station"]
+              time_col = columns.get("date") or columns["datetime"]
+              timestamps = []
+              for row in rows:
+                  require(row[station_col] == station, "Wrong station in archive")
+                  timestamp = row[time_col]
+                  parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                  if parsed.tzinfo is None:
+                      parsed = parsed.replace(tzinfo=timezone.utc)
+                  parsed = parsed.astimezone(timezone.utc)
+                  require(parsed.year == year, "Wrong archive year")
+                  timestamps.append(parsed)
+              require(timestamps, "Empty annual archive")
+              print(json.dumps({"grid": grid, "station": station, "rows": len(timestamps),
+                                "latest_raw": max(timestamps).isoformat(), **metadata}))
+          PY
