@@ -1,0 +1,39 @@
+{
+  "anchor_date": "2026-12-24",
+  "catalog_sha256": "ff451fafc8f251560029e9ed31ebf0f4d12a2ddd492516c0b166c3744cad182a",
+  "grids": {
+    "berlin_public": [
+      52.5,
+      13.4,
+      "Europe/Berlin",
+      "GMI0000EDDI"
+    ],
+    "chicago_public": [
+      41.9,
+      -87.6,
+      "America/Chicago",
+      "USL000OKSI2"
+    ],
+    "omsk_public": [
+      55.0,
+      73.3,
+      "Asia/Omsk",
+      "RSI0000UNOO"
+    ],
+    "reykjavik_public": [
+      64.1,
+      -21.9,
+      "Atlantic/Reykjavik",
+      "ICM00004838"
+    ]
+  },
+  "issue_utc_hour": 9,
+  "kind": "m6_public_grid_campaign",
+  "production_sha": "3f71103e5e15d5aec5492897449d9b62ed951bb5",
+  "schema": 1,
+  "slot_count": 6,
+  "window_utc_hours": [
+    8,
+    12
+  ]
+}
