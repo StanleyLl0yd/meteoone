@@ -54,6 +54,7 @@ jobs:
           fi
           echo "aggregate=$aggregate" >> "$GITHUB_OUTPUT"
   evidence:
+    name: M6 evidence ${{ matrix.slot }} ${{ matrix.phase }}
     needs: calendar
     if: needs.calendar.outputs.active == 'true'
     strategy:

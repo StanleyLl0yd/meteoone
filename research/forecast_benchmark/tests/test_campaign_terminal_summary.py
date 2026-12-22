@@ -42,12 +42,15 @@ class TerminalSummaryTest(unittest.TestCase):
                               "size_in_bytes": len(raw), "digest": "sha256:" + digest(raw),
                               "workflow_run": {"id": index, "head_sha": "a" * 40, "head_branch": "main"}}
             runs[index] = {"id": index, "workflow_id": 5, "head_sha": "a" * 40, "head_branch": "main",
-                           "event": "schedule", "run_attempt": 1, "conclusion": "success",
+                           "event": "schedule", "run_attempt": 1, "conclusion": "failure", "status": "completed",
                            "created_at": created.isoformat()}
             archives[index] = path
         self.api.artifact.side_effect = metadata.get
         self.api.run.side_effect = lambda meta: runs[meta["id"]]
         self.api.zip.side_effect = lambda meta, root, limit: archives[meta["id"]]
+        self.api.evidence_job.side_effect = lambda run_id, slot, phase: {
+            "conclusion": "success", "started_at": runs[run_id]["created_at"],
+            "completed_at": metadata["m6-terminal-" + slot.isoformat()]["created_at"]}
         result = collect_terminal(self.api, self.root, self.plan)
         self.assertEqual(len(result["terminal_sources"]), 6)
         self.assertEqual(result["summary"]["cells"], [])

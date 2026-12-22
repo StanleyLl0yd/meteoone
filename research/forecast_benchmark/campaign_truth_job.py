@@ -66,6 +66,23 @@ class GitHub:
     def run(self, meta):
         return self.json(f'runs/{int(meta["workflow_run"]["id"])}')
 
+    def evidence_job(self, run_id, slot, phase):
+        data = self.json(f"runs/{int(run_id)}/attempts/1/jobs?per_page=100")
+        require(data["total_count"] == len(data["jobs"]), "Incomplete truth job listing")
+        name = f"M6 evidence {slot.isoformat()} {phase}"
+        jobs = [job for job in data["jobs"] if job["name"] == name]
+        require(len(jobs) == 1, "Truth evidence job is not unique")
+        return jobs[0]
+
+
+def verify_evidence_job(api, run, slot, phase, artifact_created):
+    # A failed sibling matrix job must not erase an independently successful slot.
+    require(run["status"] == "completed", "Truth workflow has not completed")
+    job = api.evidence_job(run["id"], slot, phase)
+    require(job["conclusion"] == "success"
+            and utc(job["started_at"]) <= artifact_created <= utc(job["completed_at"]),
+            "Artifact does not belong to a successful original evidence job")
+
 
 def read_capture(root, plan, slot):
     proof = json.loads(read_bounded_file(root / "capture" / "independent-proof.json", 4096))
@@ -100,9 +117,9 @@ def read_attempt(api, root, plan, slot, proof, issues, phase):
             and run["head_sha"] == meta["workflow_run"]["head_sha"]
             and run["head_branch"] == meta["workflow_run"]["head_branch"] == "main"
             and run["event"] == "schedule" and run["run_attempt"] == 1
-            and run["conclusion"] == "success"
             and {"slot": slot.isoformat(), "phase": phase} in tasks(plan, run_created.date())
             and run_created <= created, "Unexpected truth attempt identity")
+    verify_evidence_job(api, run, slot, phase, created)
     limits = {name: limit for name, (_, limit) in expected_files(truth_captures(issues)).items()}
     optional = {name for name in limits if name.endswith(".psv")}
     limits.update({"source-manifest.json": 64 * 1024, "windows.tsv": 4096,

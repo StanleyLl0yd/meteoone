@@ -30,9 +30,12 @@ class TruthJobTest(unittest.TestCase):
                      "workflow_run": {"id": 9, "head_sha": "a" * 40, "head_branch": "main"}}
         self.api.artifact.return_value = self.meta
         self.run = {"workflow_id": 5, "id": 9, "head_sha": "a" * 40, "head_branch": "main",
-                    "event": "schedule", "run_attempt": 1, "conclusion": "success",
+                    "event": "schedule", "run_attempt": 1, "conclusion": "failure", "status": "completed",
                     "created_at": (created - timedelta(minutes=5)).isoformat()}
         self.api.run.return_value = self.run
+        self.api.evidence_job.return_value = {"conclusion": "success",
+            "started_at": (created - timedelta(minutes=3)).isoformat(),
+            "completed_at": (created + timedelta(minutes=1)).isoformat()}
         self.archive = helper.directory / "truth.zip"
         self.api.zip.return_value = self.archive
         bundle = verify_bundle(helper.directory, self.issues, self.plan, fixtures.ANCHOR,
@@ -67,6 +70,12 @@ class TruthJobTest(unittest.TestCase):
                                self.proof, self.issues, "first")
         self.assertTrue(attempt[1])
         self.assertEqual(attempt[2], 8)
+
+    def test_failed_evidence_job_cannot_contribute(self):
+        self.api.evidence_job.return_value["conclusion"] = "failure"
+        with self.assertRaisesRegex(ValueError, "successful original"):
+            read_attempt(self.api, self.root, self.plan, fixtures.ANCHOR,
+                         self.proof, self.issues, "first")
 
     def test_false_maturity_claim_rejected(self):
         self.report["fully_mature"] = False

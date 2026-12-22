@@ -11,7 +11,7 @@ from .campaign import read_plan
 from .campaign_artifacts import verified_members
 from .campaign_maturity import tasks
 from .campaign_summary import summarize
-from .campaign_truth_job import GitHub, TRUTH_WORKFLOW, write_json
+from .campaign_truth_job import GitHub, TRUTH_WORKFLOW, verify_evidence_job, write_json
 from .prospective import require, utc
 
 
@@ -35,9 +35,9 @@ def collect_terminal(api, root, plan):
                 and run["head_sha"] == meta["workflow_run"]["head_sha"]
                 and run["head_branch"] == meta["workflow_run"]["head_branch"] == "main"
                 and run["event"] == "schedule" and run["run_attempt"] == 1
-                and run["conclusion"] == "success"
                 and {"slot": slot.isoformat(), "phase": "finalize"} in tasks(plan, start.date())
                 and start <= created, "Unexpected terminal evidence identity")
+        verify_evidence_job(api, run, slot, "finalize", created)
         files = verified_members(api.zip(meta, root, 5 * 1024 * 1024), meta,
                                  {"terminal.json": 4 * 1024 * 1024}, zip_limit=5 * 1024 * 1024)
         item = json.loads(files["terminal.json"])
