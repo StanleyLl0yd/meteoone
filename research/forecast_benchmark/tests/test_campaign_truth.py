@@ -1,11 +1,13 @@
 import csv
 import json
 import unittest
+from unittest.mock import patch
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from research.forecast_benchmark.campaign import GRIDS, parse_issue
-from research.forecast_benchmark.campaign_truth import CATALOG, expected_files, truth_captures, verify_and_score
+from research.forecast_benchmark.campaign_truth import CATALOG, collection_period, expected_files, truth_captures, verify_and_score
+from research.forecast_benchmark.campaign_download import prepare
 from research.forecast_benchmark.prospective import (
     COVERAGE_COLUMNS, TRUTH_COLUMNS, Capture, Point, digest, truth_windows,
 )
@@ -97,6 +99,48 @@ class CampaignTruthTest(unittest.TestCase):
         self.write_manifest()
         with self.assertRaises(ValueError):
             self.evaluate()
+
+    def test_collection_deadline_is_exclusive(self):
+        _, deadline = collection_period(self.captures)
+        self.manifest["collected_at"] = deadline.isoformat()
+        self.write_manifest()
+        with self.assertRaisesRegex(ValueError, "maturity period"):
+            self.evaluate()
+
+    def test_collection_uses_pinned_catalogue_and_refuses_overwrite(self):
+        out = self.directory / "attempt"
+        catalogue = self.directory / CATALOG
+        def fake_fetch(url, limit):
+            raw = b"station file"
+            return raw, {"url": url, "bytes": len(raw), "sha256": digest(raw)}
+        with patch("research.forecast_benchmark.campaign_download.fetch", side_effect=fake_fetch) as fetch:
+            prepare(self.issues, self.plan, ANCHOR, "c" * 64, catalogue, out,
+                    clock=lambda: self.end + timedelta(hours=1))
+            self.assertEqual(fetch.call_count, 1)
+            self.assertEqual((out / CATALOG).read_bytes(), catalogue.read_bytes())
+            self.assertEqual(json.loads((out / "source-manifest.json").read_text())["plan_sha256"],
+                             self.plan.plan_sha256)
+            with self.assertRaises(FileExistsError):
+                prepare(self.issues, self.plan, ANCHOR, "c" * 64, catalogue, out,
+                        clock=lambda: self.end + timedelta(hours=1))
+            self.assertEqual(fetch.call_count, 1)
+
+    def test_collection_rejects_future_or_late_attempt_before_network(self):
+        _, deadline = collection_period(self.captures)
+        for now in (self.end - timedelta(seconds=1), deadline):
+            with patch("research.forecast_benchmark.campaign_download.fetch") as fetch:
+                with self.assertRaisesRegex(ValueError, "acquisition period"):
+                    prepare(self.issues, self.plan, ANCHOR, "c" * 64, self.directory / CATALOG,
+                            self.directory / "attempt", clock=lambda: now)
+                fetch.assert_not_called()
+
+    def test_exact_new_year_end_includes_maturity_file(self):
+        freeze = datetime(2026, 12, 31, 21, tzinfo=timezone.utc)
+        from research.forecast_benchmark.prospective import TOLERANCE
+        valid = datetime(2027, 1, 1, tzinfo=timezone.utc) - TOLERANCE - timedelta(seconds=1)
+        capture = Capture("berlin_public", GRIDS["berlin_public"][3], freeze, freeze,
+                          {"delivered": {valid: Point(valid)}}, ())
+        self.assertIn("GHCNh_GMI0000EDDI_2027.psv", expected_files((capture,)))
 
     def test_annual_files_across_year_boundary(self):
         freeze = datetime(2026, 12, 31, 23, tzinfo=timezone.utc)

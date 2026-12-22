@@ -13,6 +13,7 @@ from .prospective import (
 )
 
 CATALOG = "ghcnh-station-list.txt"
+MATURITY_GRACE = timedelta(days=14)
 
 
 def truth_captures(issues):
@@ -26,11 +27,18 @@ def truth_captures(issues):
 def expected_files(captures):
     files = {CATALOG: (TRUTH_ROOT + "/doc/" + CATALOG, 8 * 1024 * 1024)}
     for _, station, start, end in truth_windows(captures):
-        last_year = (end - timedelta(microseconds=1)).year
+        last_year = end.year
         for year in range(start.year, last_year + 1):
             name = f"GHCNh_{station}_{year}.psv"
             files[name] = (f"{TRUTH_ROOT}/access/by-year/{year}/psv/{name}", 32 * 1024 * 1024)
     return files
+
+
+def collection_period(captures):
+    windows = truth_windows(captures)
+    require(windows, "No actual publication to evaluate")
+    end = max(window[3] for window in windows)
+    return end, end + MATURITY_GRACE
 
 
 def verify_and_score(directory: Path, issues, plan, slot, capture_sha):
@@ -52,8 +60,9 @@ def verify_and_score(directory: Path, issues, plan, slot, capture_sha):
             and manifest["slot_date"] == slot.isoformat()
             and manifest["windows_sha256"] == digest(window_data),
             "Truth manifest identity differs from campaign capture")
-    require(utc(manifest["collected_at"]) >= max(window[3] for window in windows),
-            "Truth collected before all verification windows ended")
+    collected = utc(manifest["collected_at"])
+    earliest, deadline = collection_period(captures)
+    require(earliest <= collected < deadline, "Truth collected outside declared maturity period")
     files = expected_files(captures)
     require(set(manifest["files"]) == set(files), "Unexpected raw truth payload set")
     for name, (url, limit) in files.items():
@@ -75,7 +84,7 @@ def verify_and_score(directory: Path, issues, plan, slot, capture_sha):
         require(None not in row and all(v is not None for v in row.values()), "Malformed coverage row")
         distance = finite(float(row["distance_km"]))
         require(row["station_id"] == station and 0 <= distance <= 75, "Invalid truth station/distance")
-        require(bool(row["latest_raw_at"]) and utc(row["latest_raw_at"]) >= end,
+        require(bool(row["latest_raw_at"]) and end <= utc(row["latest_raw_at"]) <= collected,
                 "GHCNh archive has not progressed beyond the declared verification window")
         retained, surface, precip = (int(row[key]) for key in ("retained_raw", "surface_count", "precipitation_count"))
         require(0 <= surface <= retained and 0 <= precip <= retained * len(DURATIONS), "Invalid coverage counts")
