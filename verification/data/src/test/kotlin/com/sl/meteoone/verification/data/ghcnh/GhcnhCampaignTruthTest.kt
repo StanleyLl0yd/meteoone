@@ -65,6 +65,13 @@ class GhcnhCampaignTruthTest {
             val end = Instant.parse(endText)
             require(start.isBefore(end) && Duration.between(start, end) <= Duration.ofDays(4))
             val candidate = candidates.getValue(id)
+            val requiredYears = start.atOffset(ZoneOffset.UTC).year..end.atOffset(ZoneOffset.UTC).year
+            if (requiredYears.any { year -> !File(directory, "GHCNh_${stationId}_$year.psv").isFile }) {
+                // Python verifies explicit unavailability for any absent annual file.
+                coverageRows += listOf(id, stationId, candidate.distanceKm, null, 0, 0, 0)
+                    .joinToString("\t") { it?.toString().orEmpty() }
+                continue
+            }
             val normalized = normalize(candidate, start, end) { year ->
                 read(directory, "GHCNh_${stationId}_$year.psv", 32L * 1024 * 1024)
             }

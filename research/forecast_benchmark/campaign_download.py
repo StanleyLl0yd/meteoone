@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from urllib.error import HTTPError, URLError
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -41,13 +42,23 @@ def prepare(issues, plan, slot, capture_sha, catalog, directory, *, clock=None):
             raw = raw_catalog
             metadata = {"url": url, "bytes": len(raw), "sha256": digest(raw)}
         else:
-            raw, metadata = fetch(url, limit)
+            try:
+                raw, metadata = fetch(url, limit)
+            except HTTPError as error:
+                error.close()
+                if error.code not in (403, 404, 410, 429) and not 500 <= error.code <= 599:
+                    raise
+                sources[name] = {"url": url, "unavailable": "HTTP", "http_status": error.code}
+                continue
+            except (URLError, TimeoutError):
+                sources[name] = {"url": url, "unavailable": "TRANSPORT"}
+                continue
         (directory / name).write_bytes(raw)
         sources[name] = metadata
     collected = clock()
     require(earliest <= collected < deadline, "Collection completed outside declared truth period")
     (directory / "windows.tsv").write_bytes(windows)
-    # A manifest is written last. Partial attempts remain unscorable.
+    # A manifest is written last. Explicit unavailable archives cannot supply truth.
     manifest = {
         "capture_sha256": capture_sha,
         "plan_sha256": plan.plan_sha256,

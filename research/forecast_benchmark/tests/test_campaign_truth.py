@@ -143,6 +143,33 @@ class CampaignTruthTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.evaluate()
 
+    def test_unavailable_annual_archive_is_explicit_and_never_scored(self):
+        from urllib.error import HTTPError
+        out = self.directory / "unavailable-attempt"
+        def missing_fetch(url, limit):
+            raise HTTPError(url, 404, "Not Found", {}, None)
+        with patch("research.forecast_benchmark.campaign_download.fetch", side_effect=missing_fetch):
+            prepare(self.issues, self.plan, ANCHOR, "c" * 64, self.directory / CATALOG, out,
+                    clock=lambda: self.end + timedelta(hours=1))
+        manifest = json.loads((out / "source-manifest.json").read_text())
+        archive = next(name for name in manifest["files"] if name.endswith(".psv"))
+        self.assertEqual(manifest["files"][archive]["http_status"], 404)
+        self.assertFalse((out / archive).exists())
+        (out / "truth.tsv").write_text("\t".join(TRUTH_COLUMNS) + "\n")
+        coverage = {**self.coverage, "latest_raw_at": "", "retained_raw": 0,
+                    "surface_count": 0, "precipitation_count": 0}
+        with (out / "coverage.tsv").open("w", newline="") as fp:
+            writer = csv.DictWriter(fp, fieldnames=COVERAGE_COLUMNS, delimiter="\t")
+            writer.writeheader()
+            writer.writerow(coverage)
+        _, deadline = collection_period(self.captures)
+        result = verify_and_score(out, self.issues, self.plan, ANCHOR, "c" * 64, as_of=deadline)
+        self.assertEqual(result["grids"][0]["truth_status"], "ARCHIVE_UNAVAILABLE_AT_DEADLINE")
+        self.assertIsNone(result["grids"][0]["final"])
+        (out / archive).write_bytes(b"unexpected archive")
+        with self.assertRaisesRegex(ValueError, "unavailable archive"):
+            verify_and_score(out, self.issues, self.plan, ANCHOR, "c" * 64, as_of=deadline)
+
     def test_collection_deadline_is_exclusive(self):
         _, deadline = collection_period(self.captures)
         self.manifest["collected_at"] = deadline.isoformat()

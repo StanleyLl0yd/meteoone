@@ -66,9 +66,21 @@ def verify_bundle(directory: Path, issues, plan, slot, capture_sha, *, as_of=Non
     require(earliest <= collected < deadline and collected <= as_of, "Truth collected outside declared maturity period")
     files = expected_files(captures)
     require(set(manifest["files"]) == set(files), "Unexpected raw truth payload set")
+    unavailable_files = set()
     for name, (url, limit) in files.items():
-        raw = read_bounded_file(directory / name, limit)
         item = manifest["files"][name]
+        if "unavailable" in item:
+            reason = item["unavailable"]
+            status = item.get("http_status")
+            require(name != CATALOG and item["url"] == url and not (directory / name).exists()
+                    and ((reason == "HTTP" and type(status) is int
+                          and (status in (403, 404, 410, 429) or 500 <= status <= 599)
+                          and set(item) == {"url", "unavailable", "http_status"})
+                         or (reason == "TRANSPORT" and set(item) == {"url", "unavailable"})),
+                    "Invalid unavailable archive evidence")
+            unavailable_files.add(name)
+            continue
+        raw = read_bounded_file(directory / name, limit)
         require(item["url"] == url and item["bytes"] == len(raw) and item["sha256"] == digest(raw),
                 "Raw truth payload identity or digest mismatch")
         if name == CATALOG:
@@ -82,22 +94,30 @@ def verify_bundle(directory: Path, issues, plan, slot, capture_sha, *, as_of=Non
     require([row["grid"] for row in coverage] == [window[0] for window in windows],
             "Missing or unexpected coverage grid")
     mature = set()
-    for row, (grid, station, _, end) in zip(coverage, windows, strict=True):
+    unavailable_grids = set()
+    for row, (grid, station, start, end) in zip(coverage, windows, strict=True):
         require(None not in row and all(v is not None for v in row.values()), "Malformed coverage row")
         distance = finite(float(row["distance_km"]))
         require(row["station_id"] == station and 0 <= distance <= 75, "Invalid truth station/distance")
         latest = utc(row["latest_raw_at"]) if row["latest_raw_at"] else None
         require(latest is None or latest <= collected, "Raw truth timestamp after collection")
-        if latest is not None and latest >= end:
+        unavailable = any(f"GHCNh_{station}_{year}.psv" in unavailable_files
+                          for year in range(start.year, end.year + 1))
+        if unavailable:
+            unavailable_grids.add(grid)
+        elif latest is not None and latest >= end:
             mature.add(grid)
         retained, surface, precip = (int(row[key]) for key in ("retained_raw", "surface_count", "precipitation_count"))
         require(0 <= surface <= retained and 0 <= precip <= retained * len(DURATIONS), "Invalid coverage counts")
         require(surface == len(truth[grid].surface) and precip == len(truth[grid].precipitation),
                 "Normalized truth and coverage counts differ")
         require(latest is not None or retained == 0, "Missing latest raw timestamp with retained observations")
+        require(not unavailable or (latest is None and retained == surface == precip == 0),
+                "Unavailable annual archive cannot supply partial-window truth")
 
     return {
-        "mature": mature, "window_count": len(windows), "deadline": deadline, "as_of": as_of,
+        "mature": mature, "unavailable_grids": unavailable_grids, "window_count": len(windows),
+        "deadline": deadline, "as_of": as_of,
         "truth": truth, "truth_digest": truth_digest, "coverage": coverage,
         "source_manifest_sha256": digest(raw_manifest), "coverage_sha256": digest(coverage_raw),
     }
@@ -129,6 +149,7 @@ def verify_and_score(directory: Path, issues, plan, slot, capture_sha, *, as_of=
             else:
                 final = result
         status = ("MATURE" if issue.grid in mature else
+                  "ARCHIVE_UNAVAILABLE_AT_DEADLINE" if issue.grid in bundle["unavailable_grids"] else
                   "ARCHIVE_IMMATURE_AT_DEADLINE" if issue.publications else "NO_PUBLICATION")
         results.append({"grid": issue.grid, "outcome": issue.outcome, "truth_status": status,
                         "final_publication_present": issue.final is not None,
