@@ -41,8 +41,8 @@ def collection_period(captures):
     return end, end + MATURITY_GRACE
 
 
-def verify_and_score(directory: Path, issues, plan, slot, capture_sha, *, as_of=None):
-    """Fail closed until the declared windows are actually mature; no implicit backfill."""
+def verify_bundle(directory: Path, issues, plan, slot, capture_sha, *, as_of=None):
+    """Verify provenance and determine maturity without calculating forecast scores."""
     captures = truth_captures(issues)
     require(captures, "No actual publication to evaluate")
     lower, upper = plan.window(slot)
@@ -96,10 +96,20 @@ def verify_and_score(directory: Path, issues, plan, slot, capture_sha, *, as_of=
                 "Normalized truth and coverage counts differ")
         require(latest is not None or retained == 0, "Missing latest raw timestamp with retained observations")
 
-    # No partial outcome until the predeclared deadline; do not let a known stale
-    # station erase valid independent evidence from other grids after the deadline.
-    require(len(mature) == len(windows) or as_of >= deadline,
+    return {
+        "mature": mature, "window_count": len(windows), "deadline": deadline, "as_of": as_of,
+        "truth": truth, "truth_digest": truth_digest, "coverage": coverage,
+        "source_manifest_sha256": digest(raw_manifest), "coverage_sha256": digest(coverage_raw),
+    }
+
+
+def verify_and_score(directory: Path, issues, plan, slot, capture_sha, *, as_of=None):
+    """Fail closed until mature or the declared finite waiting period ends."""
+    bundle = verify_bundle(directory, issues, plan, slot, capture_sha, as_of=as_of)
+    mature, deadline, as_of = bundle["mature"], bundle["deadline"], bundle["as_of"]
+    require(len(mature) == bundle["window_count"] or as_of >= deadline,
             "GHCNh archive has not progressed beyond the declared verification window")
+    truth = bundle["truth"]
     results = []
     for issue in issues:
         final = None
@@ -125,7 +135,7 @@ def verify_and_score(directory: Path, issues, plan, slot, capture_sha, *, as_of=
                         "observed_preliminary_count": sum(revision.preliminary for revision in issue.publications),
                         "final": final, "preliminary_revisions": previews})
     return {"slot_date": slot.isoformat(), "capture_sha256": capture_sha,
-            "source_manifest_sha256": digest(raw_manifest), "normalized_truth_sha256": truth_digest,
-            "coverage_sha256": digest(coverage_raw), "coverage": coverage,
+            "source_manifest_sha256": bundle["source_manifest_sha256"], "normalized_truth_sha256": bundle["truth_digest"],
+            "coverage_sha256": bundle["coverage_sha256"], "coverage": bundle["coverage"],
             "maturity_deadline": deadline.isoformat(), "evaluated_at": as_of.isoformat(),
             "grids": results}
