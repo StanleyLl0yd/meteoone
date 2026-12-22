@@ -15,7 +15,7 @@ CATALOG_PROBE_SHA = "2837a1a8e9df3ce95f8e527e77431cce1a059e05"
 CATALOG_RUN_ID = 51051179749
 
 
-def verified_members(archive, metadata, limits, *, zip_limit):
+def verified_members(archive, metadata, limits, *, zip_limit, optional=()):
     raw = read_bounded_file(archive, zip_limit)
     require(metadata["expired"] is False
             and metadata["size_in_bytes"] == len(raw)
@@ -23,7 +23,8 @@ def verified_members(archive, metadata, limits, *, zip_limit):
             "GitHub artifact size, digest or retention mismatch")
     with zipfile.ZipFile(io.BytesIO(raw)) as zipped:
         members = zipped.infolist()
-        require(len(members) == len(limits) and {m.filename for m in members} == set(limits),
+        names = {m.filename for m in members}
+        require(len(members) == len(names) and set(limits) - set(optional) <= names <= set(limits),
                 "Artifact members differ from declared evidence")
         result = {}
         for member in members:

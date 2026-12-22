@@ -73,3 +73,39 @@ weight each issue day equally after averaging grid-level absolute/vector errors 
 that day, stratified by grid, parameter, lead, method and accumulation duration.
 Correlated 72-hour windows and spatial dependence preclude independent-hour inference;
 the small campaign does not establish a universal accuracy gain.
+
+## Frozen December 2026 campaign execution
+
+Plan approved before capture in [#364](https://github.com/StanleyLl0yd/meteoone/issues/364#issuecomment-7954982838).
+The fixed six issues are 24–29 December 2026, 09 UTC; only original scheduled runs
+with artifact creation within 08–12 UTC qualify. The plan JSON, production SHA,
+qualified test-only native harness SHA and original catalogue identity are pinned.
+The capture workflow does not use signing credentials or the owner's location.
+It runs only on ephemeral CI hosts and must be removed after the campaign.
+
+The finite truth calendar attempts one complete unscored bundle on issue day +7
+(31 December–5 January), then one last attempt on issue day +16 (9–14 January)
+unless the first independently verified bundle is fully mature. These dates are
+within the earlier defined 14-day grace after the valid window; the actual
+per-window deadline is still enforced. Original archive bytes and production
+normalization are retained in the attempt artifact. Select the first fully mature
+bundle if available, otherwise the last complete predeadline bundle, without
+examining forecast scores. Finalize on day +18 (11–16 January); only mature grid
+windows are scored. A missing capture or no publication is explicit; failed or
+missing archive acquisition is not manufactured as zero precipitation.
+
+The final aggregation runs on 17 January 2027, verifies the original terminal
+artifact identities, and reports descriptive blocked deltas only when all six
+terminal outcomes exist. Absent terminal artifacts are separately reported;
+they are not classified as absent forecasts or observations. No post-hoc
+station, slot, threshold, or weight selection is allowed. All schedules have
+fixed year/date guards and first-attempt-only execution.
+
+If an individual annual archive is unavailable (explicit HTTP 403/404/410/429/5xx
+or transport failure), the manifest records that source outcome and omits the
+raw file. The production normalization bridge emits an empty coverage row for
+the affected grid rather than a partial annual window. The verifier checks the
+declared absence, rejects contradictory raw/normalized data, and excludes that
+grid from maturity and scoring. At the deadline it remains explicitly unavailable;
+eligible other grids still contribute. Malformed or oversized data and protocol
+violations fail closed and are not treated as normal absence.
