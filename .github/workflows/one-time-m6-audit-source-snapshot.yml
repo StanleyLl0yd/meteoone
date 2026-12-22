@@ -1,0 +1,33 @@
+name: M6 full audit source snapshot
+on:
+  push:
+    branches: [probe/m6-audit-source-snapshot]
+    paths: [.github/workflows/one-time-m6-audit-source-snapshot.yml]
+permissions: {}
+jobs:
+  snapshot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 07e37eeac37e027678da6ef00e7015dc2319be7e
+          persist-credentials: false
+      - name: Export exact tracked tree including native assets
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "07e37eeac37e027678da6ef00e7015dc2319be7e"
+          mkdir "$RUNNER_TEMP/audit"
+          git rev-parse HEAD > "$RUNNER_TEMP/audit/commit.txt"
+          git rev-parse 'HEAD^{tree}' > "$RUNNER_TEMP/audit/tree.txt"
+          git ls-tree -r --full-tree HEAD > "$RUNNER_TEMP/audit/inventory.tsv"
+          git archive --format=tar.gz HEAD > "$RUNNER_TEMP/audit/source.tar.gz"
+          sha256sum "$RUNNER_TEMP/audit/source.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: m6-audit-full-tree
+          path: ${{ runner.temp }}/audit/
+          if-no-files-found: error
+          retention-days: 7
