@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.sl.meteoone.core.location.AndroidCurrentLocationClient
 import com.sl.meteoone.core.location.CurrentLocationResult
 import com.sl.meteoone.core.location.LocationRequestHandle
+import com.sl.meteoone.core.model.ForecastCoordinate
 import com.sl.meteoone.core.model.ForecastTarget
 import com.sl.meteoone.core.model.FusedHourlyForecast
 import com.sl.meteoone.core.model.ModelAgreement
@@ -82,11 +83,13 @@ internal fun MeteoOneApp(
     val scope = rememberCoroutineScope()
     var operation by remember { mutableStateOf<ForecastOperation>(ForecastOperation.Idle) }
     var locationRequest by remember { mutableStateOf<LocationRequestHandle?>(null) }
+    var recentCachedLocation by remember { mutableStateOf<ForecastCoordinate?>(null) }
     var destination by remember { mutableStateOf(ProductDestination.FORECAST) }
     var diagnosticRunning by remember { mutableStateOf(false) }
     var diagnosticReport by remember { mutableStateOf<ForecastDiagnosticReport?>(null) }
     val foregroundTracker = remember { ForegroundRefreshTracker() }
     var foregroundTiming by remember { mutableStateOf<ForegroundRefreshTiming?>(null) }
+    var cacheCompositionMillis by remember { mutableStateOf<Long?>(null) }
 
     fun recordForegroundTiming(timing: ForegroundRefreshTiming?) {
         if (timing != null) foregroundTiming = timing
@@ -119,9 +122,8 @@ internal fun MeteoOneApp(
         if (operation.isBusy || diagnosticRunning) return
         foregroundTracker.cancel()
         foregroundTiming = null
-        if (load is CacheLoadState.Loaded) {
-            foregroundTracker.start(load.cache?.forecast?.generatedAt)
-        }
+        val initial = (load as? CacheLoadState.Loaded)?.cache
+        foregroundTracker.start(initial?.forecast?.generatedAt, initial != null && initial.freshness != ForecastFreshness.EXPIRED)
         operation = ForecastOperation.Refreshing
         scope.launch {
             try {
@@ -137,6 +139,8 @@ internal fun MeteoOneApp(
                     },
                     receipt.foregroundTimingsMillis,
                     receipt.foregroundEvidenceBusy,
+                    receipt.publicationSequence,
+                    receipt.hadUsableCache,
                 ))
                 operation = ForecastOperation.RefreshFinished(receipt.outcome)
                 if (receipt.generatedAt != null) {
@@ -154,7 +158,6 @@ internal fun MeteoOneApp(
     fun requestCurrentApproximateLocation() {
         if (operation.isBusy || diagnosticRunning) return
         foregroundTracker.cancel()
-        foregroundTiming = null
         operation = ForecastOperation.Locating
         locationRequest?.cancel()
         locationRequest = locationClient.requestCurrentLocation { result ->
@@ -174,6 +177,7 @@ internal fun MeteoOneApp(
                         operation = ForecastOperation.TargetPersistenceFailed
                         return@launch
                     }
+                    recentCachedLocation = target.coordinate.takeIf { result.fromRecentCache }
                     operation = ForecastOperation.Idle
                     refresh(target)
                 }
@@ -292,13 +296,15 @@ internal fun MeteoOneApp(
                                 target = target,
                                 repository = repository,
                                 operation = operation,
+                                fromRecentLocationCache = recentCachedLocation == target.coordinate,
                                 onRefresh = { load -> refresh(target, load) },
-                                onSnapshotObserved = { generatedAt ->
-                                    recordForegroundTiming(foregroundTracker.snapshotObserved(generatedAt))
+                                onSnapshotObserved = { snapshot ->
+                                    recordForegroundTiming(foregroundTracker.snapshotObserved(snapshot.forecast.generatedAt, snapshot.publicationSequence))
                                 },
-                                onSnapshotComposed = { generatedAt ->
-                                    recordForegroundTiming(foregroundTracker.snapshotComposed(generatedAt))
+                                onSnapshotComposed = { snapshot ->
+                                    recordForegroundTiming(foregroundTracker.snapshotComposed(snapshot.forecast.generatedAt, snapshot.publicationSequence))
                                 },
+                                onCacheComposed = { cacheCompositionMillis = it },
                                 onUseLocation = ::chooseCurrentApproximateLocation,
                             )
                         }
@@ -326,6 +332,11 @@ internal fun MeteoOneApp(
                             diagnosticRunning = diagnosticRunning,
                             diagnosticReport = diagnosticReport,
                             foregroundTiming = foregroundTiming,
+                            readPassiveReport = {
+                                repository.passiveReport() + (cacheCompositionMillis?.let {
+                                    "Timing CACHE_SCREEN_COMPOSED: $it ms (forecast screen entry)\n"
+                                } ?: "")
+                            },
                             onRunDiagnostics = {
                                 diagnosticTarget?.let(::runDiagnostics)
                             },
@@ -375,20 +386,27 @@ private fun TargetForecastContent(
     target: ForecastTarget,
     repository: ForecastRepository,
     operation: ForecastOperation,
+    fromRecentLocationCache: Boolean,
     onRefresh: (CacheLoadState) -> Unit,
-    onSnapshotObserved: (Instant) -> Unit,
-    onSnapshotComposed: (Instant) -> Unit,
+    onSnapshotObserved: (ForecastCacheState) -> Unit,
+    onSnapshotComposed: (ForecastCacheState) -> Unit,
+    onCacheComposed: (Long) -> Unit,
     onUseLocation: () -> Unit,
 ) {
+    val cacheStarted = remember(target.coordinate) { System.nanoTime() }
+    var initialCache by remember(target.coordinate) { mutableStateOf(false) }
+    var cacheMeasured by remember(target.coordinate) { mutableStateOf(false) }
     val cacheLoad by produceState<CacheLoadState>(
         initialValue = CacheLoadState.Loading,
         key1 = repository,
         key2 = target.coordinate,
     ) {
+        value = CacheLoadState.Loading
         try {
             repository.observe(target.coordinate).collect { state ->
+                if (value is CacheLoadState.Loading) initialCache = state != null && state.freshness != ForecastFreshness.EXPIRED && !operation.isBusy
                 value = CacheLoadState.Loaded(state)
-                state?.forecast?.generatedAt?.let(onSnapshotObserved)
+                state?.let(onSnapshotObserved)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -412,6 +430,13 @@ private fun TargetForecastContent(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (fromRecentLocationCache) {
+            Text(
+                text = stringResource(R.string.status_location_recent_cache),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Spacer(Modifier.height(8.dp))
 
         Column(
@@ -463,7 +488,13 @@ private fun TargetForecastContent(
                         cache = cache,
                         timeZoneId = target.timeZoneId,
                     )
-                    SideEffect { onSnapshotComposed(cache.forecast.generatedAt) }
+                    SideEffect {
+                        onSnapshotComposed(cache)
+                        if (initialCache && !cacheMeasured) {
+                            cacheMeasured = true
+                            onCacheComposed((System.nanoTime() - cacheStarted) / 1_000_000L)
+                        }
+                    }
                 }
             }
         }
@@ -644,6 +675,11 @@ private fun ForecastFreshnessCard(
         contentColor = contentColor,
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
+            if (cache.preliminary) {
+                Text(stringResource(R.string.forecast_preliminary), fontWeight = FontWeight.SemiBold)
+                Text(cache.sourceForecasts.map { "${it.origin.modelFamily.name}/${it.origin.provider.name}" }.joinToString(", "),
+                    style = MaterialTheme.typography.bodySmall)
+            }
             Text(
                 text = freshnessText,
                 style = MaterialTheme.typography.titleSmall,

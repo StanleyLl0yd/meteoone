@@ -42,8 +42,8 @@ android {
         applicationId = "com.sl.meteoone"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "0.4.12"
+        versionCode = 20
+        versionName = "0.4.15"
     }
 
     signingConfigs {

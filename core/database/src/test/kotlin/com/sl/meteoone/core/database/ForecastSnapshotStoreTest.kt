@@ -53,6 +53,40 @@ class ForecastSnapshotStoreTest {
     }
 
     @Test
+    fun publicationRetentionDoesNotRemoveLatestOfflineCacheOfOtherTarget() = runBlocking {
+        val first = forecast(coordinate)
+        val other = forecast(otherCoordinate)
+        val instant = first.generatedAt
+        store.publish(coordinate, first, emptyList(), emptyList(), instant, true)
+        store.publish(coordinate, first, emptyList(), emptyList(), instant.plusSeconds(5), false)
+        store.publish(otherCoordinate, other, emptyList(), emptyList(), instant, false)
+        val later = instant.plusSeconds(181L * 24L * 3600L)
+        val updated = forecast(coordinate, temperatureOffset = 2.0)
+        store.publish(coordinate, updated, emptyList(), emptyList(), later, false)
+        assertEquals(listOf(updated), store.readPublished(coordinate).map { it.forecast })
+        assertEquals(other, store.read(otherCoordinate)?.forecast)
+        assertEquals(listOf(other), store.readPublished(otherCoordinate).map { it.forecast })
+    }
+
+    @Test
+    fun progressivePublicationsRetainBothVersionsAndLatestCache() = runBlocking {
+        val first = forecast(coordinate)
+        val final = forecast(coordinate, temperatureOffset = 2.0)
+        val source = sourceForecast(coordinate, ForecastProvider.OPEN_METEO, ModelFamily.NOAA_GFS, 0.0, modelRun = null)
+        store.replace(otherCoordinate, forecast(otherCoordinate))
+        val preliminary = requireNotNull(store.publish(coordinate, first, listOf(source), emptyList(), first.generatedAt, true))
+        assertEquals(first, store.read(coordinate)?.forecast)
+        assertEquals(true, store.read(coordinate)?.publication?.preliminary)
+        val finished = requireNotNull(store.publish(coordinate, final, listOf(source), emptyList(), first.generatedAt.plusSeconds(5), false))
+        assertEquals(final, store.observe(coordinate).first()?.forecast)
+        assertEquals(false, store.read(coordinate)?.publication?.preliminary)
+        assertEquals(listOf(first, final), store.readPublished(coordinate).map { it.forecast })
+        assertEquals(listOf(preliminary, finished), store.readPublished(coordinate).map { it.publication })
+        assertEquals(listOf(source), store.readPublished(coordinate).first().sourceForecasts)
+        assertEquals(emptyList(), store.readPublished(otherCoordinate))
+    }
+
+    @Test
     fun exactCanonicalForecastRoundTripsThroughRoom() = runBlocking {
         val expected = forecast(coordinate)
 

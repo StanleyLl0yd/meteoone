@@ -10,6 +10,8 @@ import com.sl.meteoone.core.model.ModelFamily
 interface ForecastDiagnosticProbe {
     val collecting: Boolean get() = false
     fun sourceResult(provider: ForecastProvider, family: ModelFamily, succeeded: Boolean) {}
+    fun sourceHorizonResult(provider: ForecastProvider, family: ModelFamily, usable: Boolean) {}
+    fun sourceTiming(provider: ForecastProvider, family: ModelFamily, succeeded: Boolean, elapsedMillis: Long, completionMillis: Long) {}
     fun nativeDecodeSucceeded(provider: ForecastProvider) {}
     fun sourceFailure(provider: ForecastProvider, family: ModelFamily, failure: ForecastDiagnosticFailure) {}
     fun m4ObservationIssue(failure: ForecastDiagnosticFailure) {}

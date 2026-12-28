@@ -8,6 +8,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 @Database(
     entities = [
         ForecastSnapshotEntity::class,
+        ForecastPublicationEntity::class,
         ForecastHourlyEntity::class,
         ForecastSourceEntity::class,
         ForecastSourceHourlyEntity::class,
@@ -18,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         VerificationSurfaceObservationEntity::class,
         VerificationPrecipitationObservationEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 internal abstract class MeteoOneDatabase : RoomDatabase() {
@@ -287,5 +288,26 @@ internal val MIGRATION_3_4 = object : Migration(3, 4) {
                 "ON `verification_precipitation_observations` " +
                 "(`interval_end_epoch_second`, `interval_end_nano`)",
         )
+    }
+}
+
+internal val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `forecast_publications` (
+                `sequence` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `snapshot_key` TEXT NOT NULL,
+                `target_key` TEXT NOT NULL,
+                `published_at_epoch_second` INTEGER NOT NULL,
+                `published_at_nano` INTEGER NOT NULL,
+                `preliminary` INTEGER NOT NULL,
+                FOREIGN KEY(`snapshot_key`) REFERENCES `forecast_snapshots`(`coordinate_key`)
+                    ON UPDATE NO ACTION ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_forecast_publications_snapshot_key` ON `forecast_publications` (`snapshot_key`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_forecast_publications_target_key_sequence` ON `forecast_publications` (`target_key`, `sequence`)")
     }
 }

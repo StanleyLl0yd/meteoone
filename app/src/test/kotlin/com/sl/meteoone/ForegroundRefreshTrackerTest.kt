@@ -14,6 +14,36 @@ class ForegroundRefreshTrackerTest {
     private val tracker = ForegroundRefreshTracker { millis * 1_000_000L }
 
     @Test
+    fun receiptEstablishesCacheConditionWhenRefreshStartsBeforeInitialRead() {
+        tracker.start(null)
+        millis += 200
+        tracker.snapshotObserved(old, 1)
+        tracker.snapshotComposed(old, 1)
+        millis += 200
+        tracker.snapshotObserved(fresh, 2)
+        tracker.snapshotComposed(fresh, 2)
+        val timing = requireNotNull(tracker.repositoryFinished(fresh, publicationSequence = 2, hadUsableCache = true))
+        assertEquals(true, timing.hadUsableCache)
+        assertEquals(400L, timing.firstUsableComposedMillis)
+    }
+
+    @Test
+    fun finalCompositionIsNotConfusedWithPreliminaryPublication() {
+        tracker.start(null)
+        millis += 500
+        tracker.snapshotObserved(fresh, 1)
+        tracker.snapshotComposed(fresh, 1)
+        millis += 500
+        tracker.repositoryFinished(fresh, publicationSequence = 2)
+        assertNull(tracker.snapshotComposed(fresh, 1))
+        millis += 30
+        tracker.snapshotObserved(fresh, 2)
+        val result = requireNotNull(tracker.snapshotComposed(fresh, 2))
+        assertEquals(500L, result.firstUsableComposedMillis)
+        assertEquals(1030L, result.snapshotComposedMillis)
+    }
+
+    @Test
     fun measuresRepositoryObservationAndCompositionSeparately() {
         tracker.start(old)
         millis += 2800
@@ -23,7 +53,7 @@ class ForegroundRefreshTrackerTest {
         millis += 2200
         assertNull(tracker.snapshotObserved(fresh))
         millis += 100
-        assertEquals(ForegroundRefreshTiming(2800, 5000, 5100), tracker.snapshotComposed(fresh))
+        assertEquals(ForegroundRefreshTiming(2800, 5000, 5100, firstUsableComposedMillis = 5100, hadUsableCache = true), tracker.snapshotComposed(fresh))
         assertNull(tracker.snapshotComposed(fresh))
     }
 
@@ -35,7 +65,7 @@ class ForegroundRefreshTrackerTest {
         millis += 100
         assertNull(tracker.snapshotComposed(fresh))
         millis += 200
-        assertEquals(ForegroundRefreshTiming(1300, 1000, 1100), tracker.repositoryFinished(fresh))
+        assertEquals(ForegroundRefreshTiming(1300, 1000, 1100, firstUsableComposedMillis = 1100, hadUsableCache = true), tracker.repositoryFinished(fresh))
     }
 
     @Test
@@ -48,7 +78,7 @@ class ForegroundRefreshTrackerTest {
         millis += 100
         assertNull(tracker.repositoryFinished(fresh))
         millis += 100
-        assertEquals(ForegroundRefreshTiming(300, 200, 400), tracker.snapshotComposed(fresh))
+        assertEquals(ForegroundRefreshTiming(300, 200, 400, firstUsableComposedMillis = 400), tracker.snapshotComposed(fresh))
     }
 
     @Test
@@ -77,7 +107,7 @@ class ForegroundRefreshTrackerTest {
         millis += 50
         assertNull(tracker.snapshotObserved(fresh))
         millis += 100
-        assertEquals(ForegroundRefreshTiming(300, 350, 450), tracker.snapshotComposed(fresh))
+        assertEquals(ForegroundRefreshTiming(300, 350, 450, firstUsableComposedMillis = 450, hadUsableCache = true), tracker.snapshotComposed(fresh))
     }
 
     @Test

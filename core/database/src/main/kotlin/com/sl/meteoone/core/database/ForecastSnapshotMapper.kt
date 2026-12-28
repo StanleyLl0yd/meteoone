@@ -45,6 +45,7 @@ internal fun FusedForecast.toPersistedRows(
     coordinate: ForecastCoordinate,
     sourceForecasts: List<SourceForecast>,
     failedSources: List<StoredForecastSourceIdentity>,
+    snapshotKey: String = coordinate.toPersistedKey().encoded,
 ): PersistedForecastRows {
     require(location.latitude == coordinate.latitude && location.longitude == coordinate.longitude) {
         "Persisted forecast location must match the privacy-reduced coordinate"
@@ -73,7 +74,7 @@ internal fun FusedForecast.toPersistedRows(
 
     val key = coordinate.toPersistedKey()
     val snapshot = ForecastSnapshotEntity(
-        coordinateKey = key.encoded,
+        coordinateKey = snapshotKey,
         latitudeTenths = key.latitudeTenths,
         longitudeTenths = key.longitudeTenths,
         generatedAtEpochSecond = generatedAt.epochSecond,
@@ -84,7 +85,7 @@ internal fun FusedForecast.toPersistedRows(
     val hourly = hourly.mapIndexed { position, fused ->
         val weather = fused.weather
         ForecastHourlyEntity(
-            coordinateKey = key.encoded,
+            coordinateKey = snapshotKey,
             position = position,
             timeEpochSecond = weather.time.epochSecond,
             timeNano = weather.time.nano,
@@ -113,7 +114,7 @@ internal fun FusedForecast.toPersistedRows(
 
     val sourceRows = sourceForecasts.map { source ->
         ForecastSourceEntity(
-            coordinateKey = key.encoded,
+            coordinateKey = snapshotKey,
             provider = source.origin.provider.name,
             modelFamily = source.origin.modelFamily.name,
             modelRunEpochSecond = source.origin.modelRun?.epochSecond,
@@ -125,7 +126,7 @@ internal fun FusedForecast.toPersistedRows(
     val sourceHourlyRows = sourceForecasts.flatMap { source ->
         source.hourly.mapIndexed { position, weather ->
             ForecastSourceHourlyEntity(
-                coordinateKey = key.encoded,
+                coordinateKey = snapshotKey,
                 provider = source.origin.provider.name,
                 modelFamily = source.origin.modelFamily.name,
                 position = position,
@@ -153,7 +154,7 @@ internal fun FusedForecast.toPersistedRows(
     }
     val failedRows = failedSources.map { identity ->
         ForecastFailedSourceEntity(
-            coordinateKey = key.encoded,
+            coordinateKey = snapshotKey,
             provider = identity.provider.name,
             modelFamily = identity.modelFamily.name,
         )
@@ -171,7 +172,7 @@ internal fun Flow<ForecastSnapshotWithEvidence?>.mapSnapshotRows(): Flow<StoredF
     map { rows -> rows?.toModel() }
 
 internal fun ForecastSnapshotWithEvidence.toModel(): StoredForecastSnapshot {
-    val key = persistedCoordinateKey(snapshot)
+    val key = persistedCoordinateKey(snapshot, publication)
     val coordinate = ForecastCoordinate(
         latitude = tenthsToDegrees(key.latitudeTenths),
         longitude = tenthsToDegrees(key.longitudeTenths),
@@ -252,6 +253,9 @@ internal fun ForecastSnapshotWithEvidence.toModel(): StoredForecastSnapshot {
         forecast = fused,
         sourceForecasts = sourceForecasts,
         failedSources = failed,
+        publication = publication?.let {
+            StoredForecastPublication(it.sequence, instant(it.publishedAtEpochSecond, it.publishedAtNano), it.preliminary)
+        },
     )
 }
 
@@ -359,13 +363,18 @@ private fun ForecastSourceHourlyEntity.toWeatherPoint(): HourlyWeatherPoint {
     )
 }
 
-private fun persistedCoordinateKey(snapshot: ForecastSnapshotEntity): PersistedCoordinateKey {
+private fun persistedCoordinateKey(
+    snapshot: ForecastSnapshotEntity,
+    publication: ForecastPublicationEntity?,
+): PersistedCoordinateKey {
     val encoded = "${snapshot.latitudeTenths}:${snapshot.longitudeTenths}"
-    check(snapshot.coordinateKey == encoded) {
+    check(if (publication == null) snapshot.coordinateKey == encoded else
+        publication.targetKey == encoded && publication.snapshotKey == snapshot.coordinateKey &&
+            snapshot.coordinateKey.startsWith("$encoded:")) {
         "Cached forecast coordinate key does not match its integer coordinates"
     }
     return PersistedCoordinateKey(
-        encoded = encoded,
+        encoded = snapshot.coordinateKey,
         latitudeTenths = snapshot.latitudeTenths,
         longitudeTenths = snapshot.longitudeTenths,
     )

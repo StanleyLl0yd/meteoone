@@ -63,7 +63,7 @@ class MeteoOneDatabaseMigrationTest {
         }
 
         val latest = Room.databaseBuilder(context, MeteoOneDatabase::class.java, databaseName)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
             .allowMainThreadQueries()
             .build()
         try {
@@ -146,7 +146,7 @@ class MeteoOneDatabaseMigrationTest {
             context,
             MeteoOneDatabase::class.java,
             migrationDatabaseName,
-        ).addMigrations(MIGRATION_3_4)
+        ).addMigrations(MIGRATION_3_4, MIGRATION_4_5)
             .allowMainThreadQueries()
             .build()
         try {

@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -58,11 +59,7 @@ class AndroidCurrentLocationClient(
             }
         }
 
-        val hasCoarsePermission =
-            appContext.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) ==
-                PackageManager.PERMISSION_GRANTED
-
-        if (!hasCoarsePermission) {
+        if (!hasCoarsePermission()) {
             mainHandler.post {
                 finish(
                     CurrentLocationResult.Unavailable(
@@ -85,7 +82,9 @@ class AndroidCurrentLocationClient(
         }
 
         timeoutCallback = Runnable {
-            finish(CurrentLocationResult.Unavailable(CurrentLocationResult.Reason.TIMEOUT))
+            if (!completed.get()) {
+                finish(recentNetworkLocation() ?: CurrentLocationResult.Unavailable(CurrentLocationResult.Reason.TIMEOUT))
+            }
         }.also { mainHandler.postDelayed(it, timeoutMillis) }
 
         mainHandler.post {
@@ -95,11 +94,12 @@ class AndroidCurrentLocationClient(
                     onCancellationSignal = { cancellationSignal = it },
                     onLegacyListener = { legacyListener = it },
                     onLocation = { location ->
-                        val result = location?.let(::normalizeLocation)
-                            ?: CurrentLocationResult.Unavailable(
-                                CurrentLocationResult.Reason.PLATFORM_FAILURE,
-                            )
-                        finish(result)
+                        if (!completed.get()) {
+                            val result = location?.let { normalizeLocation(it) }
+                                ?: recentNetworkLocation()
+                                ?: CurrentLocationResult.Unavailable(CurrentLocationResult.Reason.PLATFORM_FAILURE)
+                            finish(result)
+                        }
                     },
                 )
             } catch (_: SecurityException) {
@@ -118,6 +118,22 @@ class AndroidCurrentLocationClient(
         }
 
         return handle
+    }
+
+    private fun hasCoarsePermission(): Boolean =
+        appContext.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+
+    @SuppressLint("MissingPermission")
+    private fun recentNetworkLocation(): CurrentLocationResult.Available? {
+        if (!hasCoarsePermission() || !isNetworkProviderEnabled()) return null
+        return try {
+            val location = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) ?: return null
+            if (!isRecentLocationFix(location.elapsedRealtimeNanos, SystemClock.elapsedRealtimeNanos())) return null
+            normalizeLocation(location, fromRecentCache = true) as? CurrentLocationResult.Available
+        } catch (_: RuntimeException) {
+            null
+        }
     }
 
     private fun isNetworkProviderEnabled(): Boolean =
@@ -172,13 +188,14 @@ class AndroidCurrentLocationClient(
         )
     }
 
-    private fun normalizeLocation(location: Location): CurrentLocationResult =
+    private fun normalizeLocation(location: Location, fromRecentCache: Boolean = false): CurrentLocationResult =
         try {
             CurrentLocationResult.Available(
                 ForecastCoordinateNormalizer.normalize(
                     latitude = location.latitude,
                     longitude = location.longitude,
                 ),
+                fromRecentCache = fromRecentCache,
             )
         } catch (_: IllegalArgumentException) {
             CurrentLocationResult.Unavailable(CurrentLocationResult.Reason.PLATFORM_FAILURE)

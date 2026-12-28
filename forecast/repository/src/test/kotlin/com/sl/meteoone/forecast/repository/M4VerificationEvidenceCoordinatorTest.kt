@@ -38,6 +38,7 @@ import com.sl.meteoone.verification.domain.VerificationWeightRequest
 import java.time.Duration
 import java.time.Instant
 import kotlin.test.Test
+import kotlin.test.assertFalse
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
@@ -183,7 +184,7 @@ class M4VerificationEvidenceCoordinatorTest {
                 assertEquals(null, maintenance.tryExclusive<Unit> {
                     error("Busy historical gate must not read local evidence")
                 })
-                maintenance.catchUp(coordinate, null, "UTC", evaluatedAt)
+                assertFalse(maintenance.catchUp(coordinate, null, "UTC", evaluatedAt))
                 assertEquals(1, reads)
             }
         } finally {
@@ -205,6 +206,7 @@ class M4VerificationEvidenceCoordinatorTest {
             ),
         ))
         val producer = RecordingSampleProducer()
+        var diagnosticInserts = 0
         val coordinator = M4VerificationEvidenceCoordinator(
             historyStore = history,
             observationStore = observations,
@@ -219,9 +221,17 @@ class M4VerificationEvidenceCoordinatorTest {
             stationCandidateSource = M4StationCandidateSource { _, _, _, _ -> error("Stored station sufficient") },
             observationSource = M4ObservationSource { _, _, _ -> error("Stored observations fresh") },
             sampleProducer = producer,
+            diagnosticInserted = { diagnosticInserts += it },
         )
         val maintenance = M4VerificationMaintenance(coordinator)
-        maintenance.catchUp(coordinate, 12, "UTC", evaluatedAt)
+        val attempt = AutomaticHistoryAttempt(evaluatedAt)
+        assertTrue(maintenance.catchUp(
+            coordinate, 12, "UTC", evaluatedAt, attempt::recordInserted, attempt::recordCount,
+        ))
+        assertEquals(0, attempt.before)
+        assertEquals(6, attempt.after)
+        assertEquals(6, attempt.inserted)
+        assertEquals(0, diagnosticInserts)
         assertEquals(1, history.archiveCalls)
         assertEquals(emptyList(), producer.producedForecasts)
         assertEquals(6, history.readSince(coordinate, evaluatedAt.minus(Duration.ofDays(30))).size)

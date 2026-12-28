@@ -21,6 +21,57 @@ class ForecastDiagnosticRecorderTest {
     private val now = Instant.parse("2026-10-14T08:00:00Z")
 
     @Test
+    fun foregroundTimingsAreSeparateFromExplicitDiagnostics() {
+        val recorder = RefreshDiagnosticRecorder()
+        recorder.startForeground()
+        val transient = ForecastDiagnosticFailure(ForecastDiagnosticStage.FORECAST_DOWNLOAD, ForecastDiagnosticFailureReason.HTTP_STATUS, 404)
+        recorder.sourceFailure(ForecastProvider.OPEN_METEO, ModelFamily.NOAA_GFS, transient)
+        recorder.sourceTiming(ForecastProvider.OPEN_METEO, ModelFamily.NOAA_GFS, true, 250, 300)
+        recorder.sourceHorizonResult(ForecastProvider.OPEN_METEO, ModelFamily.NOAA_GFS, true)
+        val timeout = ForecastDiagnosticFailure(ForecastDiagnosticStage.FORECAST_DOWNLOAD, ForecastDiagnosticFailureReason.IO_TIMEOUT_OR_INTERRUPTED)
+        recorder.sourceFailure(ForecastProvider.DWD_OPEN_DATA, ModelFamily.DWD_ICON, timeout)
+        recorder.sourceFailure(ForecastProvider.DWD_OPEN_DATA, ModelFamily.DWD_ICON, transient)
+        recorder.sourceTiming(ForecastProvider.DWD_OPEN_DATA, ModelFamily.DWD_ICON, false, 900, 1200)
+        recorder.sourceHorizonResult(ForecastProvider.DWD_OPEN_DATA, ModelFamily.DWD_ICON, false)
+        recorder.sourceTiming(ForecastProvider.ECMWF_OPEN_DATA, ModelFamily.ECMWF_IFS, true, 500, 1700)
+        recorder.sourceFailure(ForecastProvider.ECMWF_OPEN_DATA, ModelFamily.ECMWF_IFS,
+            ForecastDiagnosticFailure(ForecastDiagnosticStage.HORIZON_SELECTION, ForecastDiagnosticFailureReason.OUTSIDE_HORIZON))
+        recorder.sourceHorizonResult(ForecastProvider.ECMWF_OPEN_DATA, ModelFamily.ECMWF_IFS, false)
+        recorder.finishForeground()
+        val passive = recorder.foregroundSourceText()
+        assertTrue(passive.contains("OPEN_METEO/NOAA_GFS success=true elapsedMs=250 completionMs=300"))
+        assertTrue(passive.contains("DWD_OPEN_DATA/DWD_ICON success=false elapsedMs=900 completionMs=1200 horizonUsable=false firstFailure: stage=FORECAST_DOWNLOAD reason=IO_TIMEOUT_OR_INTERRUPTED"))
+        assertTrue(passive.contains("ECMWF_OPEN_DATA/ECMWF_IFS success=true elapsedMs=500 completionMs=1700 horizonUsable=false firstFailure: stage=HORIZON_SELECTION reason=OUTSIDE_HORIZON"))
+        assertFalse(passive.contains("httpStatus=404"))
+        recorder.start()
+        recorder.sourceTiming(ForecastProvider.ECMWF_OPEN_DATA, ModelFamily.ECMWF_IFS, true, 1, 1)
+        recorder.finish(ForecastRefreshResult.Updated, now)
+        assertEquals(passive, recorder.foregroundSourceText())
+        recorder.startForeground()
+        recorder.sourceFailure(ForecastProvider.DWD_OPEN_DATA, ModelFamily.DWD_ICON, transient)
+        recorder.discardForeground()
+        assertEquals(passive, recorder.foregroundSourceText())
+        recorder.startForeground()
+        recorder.sourceTiming(ForecastProvider.DWD_OPEN_DATA, ModelFamily.DWD_ICON, false, 1, 1)
+        recorder.finishForeground()
+        assertFalse(recorder.foregroundSourceText().contains("firstFailure"))
+        assertFalse(recorder.foregroundSourceText().contains("horizonUsable"))
+    }
+
+    @Test
+    fun automaticAttemptDoesNotInferInsertionsFromCountGrowth() {
+        val attempt = AutomaticHistoryAttempt(now)
+        attempt.recordCount(20)
+        attempt.recordCount(22)
+        assertEquals(0, attempt.inserted)
+        attempt.recordInserted(3)
+        assertEquals(null, attempt.after)
+        attempt.recordCount(21)
+        attempt.result = AutomaticHistoryResult.INSERTED
+        assertTrue(attempt.sanitizedText().contains("windowBefore=20 windowAfter=21 inserted=3 result=INSERTED"))
+    }
+
+    @Test
     fun wis2EvidenceUsesSeparateCountersAndSanitizedSourceLabel() {
         val recorder = RefreshDiagnosticRecorder()
         recorder.start()

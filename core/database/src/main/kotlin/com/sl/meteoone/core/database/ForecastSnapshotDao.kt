@@ -9,12 +9,39 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 internal abstract class ForecastSnapshotDao {
     @Transaction
-    @Query("SELECT * FROM forecast_snapshots WHERE coordinate_key = :coordinateKey LIMIT 1")
+    @Query("SELECT * FROM forecast_snapshots WHERE coordinate_key = COALESCE((SELECT snapshot_key FROM forecast_publications WHERE target_key = :coordinateKey ORDER BY sequence DESC LIMIT 1), :coordinateKey) LIMIT 1")
     abstract fun observeSnapshot(coordinateKey: String): Flow<ForecastSnapshotWithEvidence?>
 
     @Transaction
-    @Query("SELECT * FROM forecast_snapshots WHERE coordinate_key = :coordinateKey LIMIT 1")
+    @Query("SELECT * FROM forecast_snapshots WHERE coordinate_key = COALESCE((SELECT snapshot_key FROM forecast_publications WHERE target_key = :coordinateKey ORDER BY sequence DESC LIMIT 1), :coordinateKey) LIMIT 1")
     abstract suspend fun readSnapshot(coordinateKey: String): ForecastSnapshotWithEvidence?
+
+    @Transaction
+    @Query("SELECT * FROM forecast_snapshots WHERE coordinate_key IN (SELECT snapshot_key FROM forecast_publications WHERE target_key = :coordinateKey) ORDER BY (SELECT sequence FROM forecast_publications WHERE snapshot_key = forecast_snapshots.coordinate_key)")
+    abstract suspend fun readPublished(coordinateKey: String): List<ForecastSnapshotWithEvidence>
+
+    @Insert
+    protected abstract suspend fun insertPublication(publication: ForecastPublicationEntity): Long
+
+    @Query("DELETE FROM forecast_snapshots WHERE coordinate_key IN (SELECT snapshot_key FROM forecast_publications WHERE published_at_epoch_second < :cutoff AND sequence NOT IN (SELECT MAX(sequence) FROM forecast_publications GROUP BY target_key))")
+    protected abstract suspend fun prunePublications(cutoff: Long)
+
+    @Transaction
+    open suspend fun publishSnapshot(
+        snapshot: ForecastSnapshotEntity,
+        hourly: List<ForecastHourlyEntity>,
+        sources: List<ForecastSourceEntity>,
+        sourceHourly: List<ForecastSourceHourlyEntity>,
+        failedSources: List<ForecastFailedSourceEntity>,
+        publication: ForecastPublicationEntity,
+        cutoff: Long,
+    ): Long {
+        require(publication.snapshotKey == snapshot.coordinateKey)
+        writeSnapshot(snapshot, hourly, sources, sourceHourly, failedSources, replace = false)
+        val sequence = insertPublication(publication)
+        prunePublications(cutoff)
+        return sequence
+    }
 
     @Query("DELETE FROM forecast_snapshots WHERE coordinate_key = :coordinateKey")
     protected abstract suspend fun deleteSnapshot(coordinateKey: String)
@@ -41,6 +68,15 @@ internal abstract class ForecastSnapshotDao {
         sources: List<ForecastSourceEntity>,
         sourceHourly: List<ForecastSourceHourlyEntity>,
         failedSources: List<ForecastFailedSourceEntity>,
+    ) = writeSnapshot(snapshot, hourly, sources, sourceHourly, failedSources, replace = true)
+
+    private suspend fun writeSnapshot(
+        snapshot: ForecastSnapshotEntity,
+        hourly: List<ForecastHourlyEntity>,
+        sources: List<ForecastSourceEntity>,
+        sourceHourly: List<ForecastSourceHourlyEntity>,
+        failedSources: List<ForecastFailedSourceEntity>,
+        replace: Boolean,
     ) {
         require(hourly.isNotEmpty()) { "Persisted forecast snapshot must contain hourly rows" }
         require(hourly.all { it.coordinateKey == snapshot.coordinateKey }) {
@@ -82,7 +118,7 @@ internal abstract class ForecastSnapshotDao {
             "Persisted forecast source identity cannot be both successful and failed"
         }
 
-        deleteSnapshot(snapshot.coordinateKey)
+        if (replace) deleteSnapshot(snapshot.coordinateKey)
         insertSnapshot(snapshot)
         insertHourly(hourly)
         if (sources.isNotEmpty()) insertSources(sources)

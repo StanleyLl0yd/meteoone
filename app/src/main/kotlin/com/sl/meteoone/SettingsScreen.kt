@@ -14,6 +14,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -36,10 +38,12 @@ internal fun SettingsContent(
     foregroundTiming: ForegroundRefreshTiming?,
     onRunDiagnostics: () -> Unit,
     onClearDiagnostics: () -> Unit,
+    readPassiveReport: suspend () -> String,
 ) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
     val appVersion = remember(context) { readAppVersion(context) }
 
     LazyColumn(
@@ -99,20 +103,25 @@ internal fun SettingsContent(
                 } else {
                     Text(stringResource(R.string.diagnostics_select_location))
                 }
+                val version = appVersion.name ?: "unknown"
+                val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"
+                val explicit = diagnosticReport?.sanitizedText(version, abi)
+                explicit?.let { Text(text = it, style = MaterialTheme.typography.bodySmall) }
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            val passive = readPassiveReport()
+                            val header = "MeteoOne passive report\nVersion: $version\nABI: $abi\n"
+                            clipboard.setText(AnnotatedString(
+                                header + passive + (foregroundTiming?.sanitizedText() ?: "") +
+                                    (explicit?.let { "\nPrevious explicit diagnostic\n$it" } ?: ""),
+                            ))
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.diagnostics_copy))
+                }
                 if (diagnosticReport != null) {
-                    val sanitized = diagnosticReport.sanitizedText(
-                        version = appVersion.name ?: "unknown",
-                        abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown",
-                    ) + (foregroundTiming?.sanitizedText() ?: "")
-                    Text(
-                        text = sanitized,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    TextButton(
-                        onClick = { clipboard.setText(AnnotatedString(sanitized)) },
-                    ) {
-                        Text(stringResource(R.string.diagnostics_copy))
-                    }
                     TextButton(onClick = onClearDiagnostics) {
                         Text(stringResource(R.string.diagnostics_clear))
                     }
