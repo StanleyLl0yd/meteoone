@@ -1,0 +1,166 @@
+name: Ubuntu 26.04 isolated compatibility
+on:
+  push:
+    branches: [probe/ubuntu-2604-preflight]
+permissions: {}
+jobs:
+  qodana:
+    name: Qodana
+
+    runs-on: ubuntu-26.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 10b5d00994baaf2cb113ea08a3eac20afeb9b199
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          cmdline-tools-version: 15859902
+          packages: platform-tools
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-provider: basic
+          cache-read-only: true
+          validate-wrappers: true
+
+      - name: Install Android SDK packages
+        run: android sdk install platforms/android-37.1 build-tools/37.0.0
+
+      - name: Prepare Gradle dependencies
+        run: ./gradlew :app:dependencies --no-daemon --stacktrace
+
+      - name: Prepare self-contained JDK for pinned Qodana container
+        run: |
+          # Hosted Temurin may link cacerts outside JAVA_HOME; preserve Java TLS trust.
+          cp -aL "$JAVA_HOME" "$RUNNER_TEMP/qodana-jdk17"
+          test -r "$RUNNER_TEMP/qodana-jdk17/lib/security/cacerts"
+
+      - name: Run Qodana
+        uses: JetBrains/qodana-action@190c8a80ad0bd07a33eab63aa7f0c2f36ce6c623 # v2026.3.4
+        with:
+          args: >-
+            --image jetbrains/qodana-jvm-community@sha256:3db2bdb1d846ddeca9f600a6737bc82b3993067e07e572ba7bf791d9fe41a9bf
+            --within-docker true
+            --volume ${{ runner.temp }}/qodana-jdk17:/opt/meteoone-jdk17:ro
+            --env JAVA_HOME=/opt/meteoone-jdk17
+            --print-problems
+          upload-result: true
+          artifact-name: qodana-report
+
+  tooling:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          cmdline-tools-version: 15859902
+          packages: platform-tools
+
+      - name: Verify exact release and download only published assets
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST: /export-release v0.4.15
+        run: |
+          set -euo pipefail
+          [[ "$REQUEST" =~ ^/export-release\ (v[0-9]+\.[0-9]+\.[0-9]+)$ ]]
+          tag="${BASH_REMATCH[1]}"
+          release="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
+          release_sha="$(jq -er --arg tag "$tag" '
+            select(.tag_name == $tag and .draft == false) | .target_commitish
+          ' <<< "$release")"
+          [[ "$release_sha" =~ ^[0-9a-f]{40}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$release_sha"
+          comparison="$(gh api "repos/$GITHUB_REPOSITORY/compare/$release_sha...main" --jq .status)"
+          [[ "$comparison" == "ahead" || "$comparison" == "identical" ]]
+          version="${tag#v}"
+          apk="meteoone-$version.apk"
+          aab="meteoone-$version.aab"
+          mkdir distribution
+          jq -er --arg apk "$apk" --arg aab "$aab" '
+            .assets
+            | if length == 2 and (map(.name) | sort) == ([$apk,$aab] | sort)
+              then .[] else error("Unexpected release assets") end
+            | select(.state == "uploaded")
+            | .digest as $digest
+            | if ($digest | test("^sha256:[0-9a-f]{64}$"))
+              then "\($digest | sub("^sha256:"; ""))  \(.name)"
+              else error("Missing release SHA-256") end
+          ' <<< "$release" > distribution/SHA256SUMS.txt
+          test "$(wc -l < distribution/SHA256SUMS.txt)" -eq 2
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$apk" --pattern "$aab" --dir distribution
+          (cd distribution && sha256sum --check --strict SHA256SUMS.txt)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Verify published binaries with release tools
+        run: |
+          set -euo pipefail
+          android sdk install platforms/android-37.1 build-tools/37.0.0
+          tools="$ANDROID_SDK_ROOT/build-tools/37.0.0"
+          "$tools/apksigner" verify --verbose distribution/*.apk
+          "$tools/zipalign" -P 16 -c 4 distribution/*.apk
+          jarsigner -verify distribution/*.aab | grep -F "jar verified."
+          python3 --version
+          gh workflow run --help >/dev/null
+      - name: Enable KVM for Android emulator runtime
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          test -c /dev/kvm
+          test -r /dev/kvm
+          test -w /dev/kvm
+          stat -c 'kvm_mode=%a kvm_owner=%U kvm_group=%G' /dev/kvm \
+            | tee "$RUNNER_TEMP/android-kvm.txt"
+
+      - name: Boot minimum Android API 26
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 26
+          target: google_apis
+          arch: x86_64
+          avd-name: meteoone-grib-api26
+          script: adb shell getprop ro.build.version.sdk | grep -x 26
+
+      - name: Boot Android 15 16 KiB runtime
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis_ps16k
+          arch: x86_64
+          avd-name: meteoone-grib-api35-16k
+          script: adb shell getconf PAGE_SIZE | grep -x 16384
+
