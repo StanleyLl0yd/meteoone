@@ -1,0 +1,24 @@
+name: Check Gradle distribution and module references
+on:
+  push:
+    branches: [probe/gradle-994-evidence]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Inventory
+        run: |
+          git grep -nF 9.9.2 -- '*.md' '*.py' '*.properties' || true
+          git grep -hoE '(M4Diagnostic(Stage|FailureKind)|Forecast(Diagnostic(Timing|FallbackReason|Stage|FailureReason)|Observation(Endpoint|Source)))\.[A-Z_]+' -- '*/src/main/*.kt' | sort -u
+      - name: Verify published checksum
+        run: |
+          set -euo pipefail
+          expected=$(curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 https://services.gradle.org/distributions/gradle-9.9.4-bin.zip.sha256)
+          echo "$expected"
+          test "$expected" = b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b
