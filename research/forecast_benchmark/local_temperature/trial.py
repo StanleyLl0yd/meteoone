@@ -21,6 +21,8 @@ KIND = "public-reconstruction"
 
 def evaluate(events, as_of):
     """Requires upstream verified inputs. Never collects, deploys or accepts a model."""
+    if type(as_of) is not int:
+        raise ValueError("UTC cutoff must use integer seconds")
     accepted, reasons, slots = [], Counter(), set()
     for e in events:
         if e.kind != KIND or (e.site, e.station) != SITE:
@@ -31,6 +33,9 @@ def evaluate(events, as_of):
                     or e.valid % HOUR or not 12*HOUR <= e.valid-e.run <= 23*HOUR
                     or e.release != str(e.run) or e.at >= min(as_of, CUTOFF)):
                 reasons["off_plan_issue"] += 1
+                continue
+            if not e.paths or any(type(p.run) is not int or p.run != e.run for p in e.paths):
+                reasons["off_plan_origin"] += 1
                 continue
             if e.phase == "final" and e.run >= TEST:
                 slots.add((e.run, e.valid))

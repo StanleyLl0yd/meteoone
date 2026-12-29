@@ -157,3 +157,12 @@ class TemperatureReplayTest(unittest.TestCase):
         self.assertEqual("descriptive", summary["status"])
         self.assertEqual(671, summary["missing"])
         self.assertEqual(1/672, summary["common_coverage"])
+        for invalid in (float("nan"), True, None):
+            with self.assertRaises(ValueError):
+                evaluate(events, invalid)
+        for actual in (TEST - 6*HOUR, None):
+            wrong = replace(issued, paths=tuple(replace(p, run=actual) for p in issued.paths))
+            result = evaluate(events[:2]+[wrong, events[-1]], CUTOFF)
+            self.assertEqual(0, result["captured"])
+            self.assertEqual(1, result["excluded"]["off_plan_origin"])
+            self.assertEqual("insufficient", result["status"])
