@@ -1,0 +1,17 @@
+name: Qodana compatibility inventory
+on:
+  push:
+    branches: [probe/qodana-compatibility-inventory]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          git grep -nE 'DWD_DECOMPRESSION|M4_PREPARATION|WIS2_ACQUISITION' -- '*/src/main/*.kt'
+          curl -fsSL --retry 2 'https://hub.docker.com/v2/repositories/jetbrains/qodana-jvm-community/tags?page_size=30' | jq -r '.results[]|select(.name|startswith("2026.3"))|[.name,.digest]|@tsv'
