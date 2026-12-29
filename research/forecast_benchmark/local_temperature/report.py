@@ -1,4 +1,5 @@
 """Offline demonstration. Synthetic results are never evidence of weather skill."""
+import argparse
 from collections import Counter, defaultdict
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -14,7 +15,7 @@ START = 1704067200
 MODELS = ("F", "E", *FAMILIES, "B", "L", "N")
 
 
-def synthetic(days=42):
+def synthetic(days=42, reverse=False):
     rng = Random(2317)
     for n in range(days * 4):
         run = START + n * 6 * HOUR
@@ -30,8 +31,10 @@ def synthetic(days=42):
                             (paths[0].value + paths[1].value) / 2 if partial else f, paths[:2] if partial else paths,
                             "equal" if partial else "measured", "mock-1", "mock-1")
             if n % 17:
-                yield Truth("grid-A", "station-A", valid, valid+HOUR,
-                            f - .65 + .04*f + rng.uniform(-.6, .6))
+                value = f - .65 + .04*f + rng.uniform(-.6, .6)
+                if reverse and valid >= START+21*DAY:
+                    value = 2*f - value
+                yield Truth("grid-A", "station-A", valid, valid+HOUR, value)
 
 
 def interval(blocks):
@@ -109,13 +112,16 @@ def report(result, start, end):
 
 
 def main():
-    events = list(synthetic())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--reverse", action="store_true", help="reverse residuals at the test boundary")
+    args = parser.parse_args()
+    events = list(synthetic(reverse=args.reverse))
     begin = process_time()
     result = replay(events)
     elapsed = process_time() - begin
     validation = report(result, START+11*DAY, START+21*DAY)["groups"]["final"]
     best = min(("B", "L"), key=lambda m: validation["common"][m]["mae"])
-    print(json.dumps(dict(dataset="synthetic", replay_cpu_seconds=elapsed,
+    print(json.dumps(dict(dataset="synthetic", reverse=args.reverse, replay_cpu_seconds=elapsed,
                           validation_simple=best, validation=validation["common"],
                           journal_bytes=len(checkpoint(events).encode()),
                           **report(result, START+21*DAY, START+42*DAY)), sort_keys=True))

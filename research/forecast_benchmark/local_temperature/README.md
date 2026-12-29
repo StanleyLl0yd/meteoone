@@ -105,3 +105,21 @@ retention or permissions, replay under 60 CPU seconds and synthetic journal unde
 matched cold/warm runs on physical ARM64, cache/first/final p50 and p95,
 CPU, peak memory, storage, APK/AAB size, traffic, battery, cancellation,
 restart, DST and rollback. Require unchanged fallback and no additional wakeups.
+
+### Reproducible development results
+
+Run the report normally and again with `--reverse` to invert the residual
+at the synthetic test boundary. This additional stress case was explored
+after the first demo. It has no role in the independent period or selection.
+On the unchanged generator 314 of 335 in-window final targets match (79 runs,
+21 days, 11 two-day blocks). The final hour exactly at the exclusive end is
+outside the partition. L won validation over B. Values below are MAE in °C.
+
+| Synthetic case | F | B | L | N | Refused / issued |
+|---|---:|---:|---:|---:|---:|
+| Original | .402 | .320 | .312 | .316 | 0/335 |
+| Reversed | .402 | .474 | .380 | .363 | 195/335 |
+
+B degrades after reversal. On the original sequence the paired N minus L
+delta is +.004 °C (descriptive interval −.005 to +.010). The stress case
+changes the ordering. Neither is an independent forecast comparison.
