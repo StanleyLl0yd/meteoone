@@ -14,7 +14,7 @@
     },
     "jniLibs/arm64-v8a/libeccodes.so": {
       "bytes": 37868248,
-      "sha256": "3b0ef03f8ba2848497221e342c9890e4d21b8a53b5569daba69caf89006783d8"
+      "sha256": "767c14d6a2cb58d4208c3a6ca29535df2dc99cf12ecaafd3b2931c4e05d0a408"
     },
     "jniLibs/arm64-v8a/libmeteoone_grib_jni.so": {
       "bytes": 17320,
