@@ -44,3 +44,5 @@ During M6, record representative physical-device/API and network scenarios: cold
 ## Delivery discipline
 
 Keep 1.0 scope focused on a clear 72-hour forecast, trustworthy provenance, comparison, offline availability and RU/EN usability. Complete M6 and M7 after the mandatory acceptance and release gates; an honest comparison with no universal accuracy win is acceptable, unsupported claims are not. Defer radar, alerts, widgets, saved locations and a longer horizon to M8. No speculative ML, backend, architecture rewrite or new dependency without demonstrated need. Maintain the active GitHub checkpoint and reuse completed evidence. Follow protected integration and signed APK/AAB publication policy; store upload remains manual and requires exact stable APK acceptance.
+
+[Local temperature replay](../../research/forecast_benchmark/local_temperature/README.md) is a separate descriptive experiment. No production correction or M6 campaign data reuse.
