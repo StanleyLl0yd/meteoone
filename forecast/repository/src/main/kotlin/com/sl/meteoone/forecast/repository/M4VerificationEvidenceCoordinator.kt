@@ -29,6 +29,7 @@ import com.sl.meteoone.forecast.data.execution.OpenMeteoPublicationHints
 import com.sl.meteoone.forecast.verification.VerificationWeightSampleSource
 import com.sl.meteoone.verification.data.ghcnh.GHCNH_SOURCE_ID
 import com.sl.meteoone.verification.data.ghcnh.GhcnhDiagnosticIssue
+import com.sl.meteoone.verification.data.ghcnh.GhcnhVariable
 import com.sl.meteoone.verification.data.ghcnh.GhcnhEndpoint
 import com.sl.meteoone.verification.data.ghcnh.GhcnhDiagnosticStage
 import com.sl.meteoone.verification.data.ghcnh.GhcnhDiagnosticReason
@@ -64,6 +65,7 @@ private const val M4_MAX_RUNS_PER_REFRESH = 2
 private const val M4_RUN_LOOKBACK_DAYS = 30L
 private val M4_SAMPLE_WINDOW: Duration = Duration.ofDays(M4_RUN_LOOKBACK_DAYS)
 private val M4_OBSERVATION_REFRESH_AGE: Duration = Duration.ofDays(7)
+private val rainDurations = GhcnhVariable.entries.mapNotNull { it.precipitationDuration }.toSet()
 private val M4_WIS2_FRESH_AGE: Duration = Duration.ofHours(24)
 private val M4_PUBLICATION_GUARD: Duration = Duration.ofHours(7)
 private val M4_RETRY_COOLDOWN: Duration = Duration.ofHours(1)
@@ -157,6 +159,7 @@ internal class M4VerificationEvidenceCoordinator(
     private val lastIndividualAttempts = mutableMapOf<ExactRunSourceIdentity, Instant>()
     private var lastPublicationHintAttempt: Instant? = null
     private var publicationHints = emptyMap<ModelFamily, Instant>()
+    private var lastRainAttempt: Triple<ForecastCoordinate, Int?, Instant>? = null
     private var lastWis2Attempt: Triple<ForecastCoordinate, Int?, Instant>? = null
 
     suspend fun prepareStoredSamples(
@@ -167,12 +170,62 @@ internal class M4VerificationEvidenceCoordinator(
         val from = evaluatedAt.minus(M4_SAMPLE_WINDOW)
         val observations = readBestStoredSeries(coordinate, elevationMeters, from, evaluatedAt)
             ?: return emptyList()
-        return historyStore.readSince(coordinate, from)
-            .filter { it.isDailyWeightCapture() && !it.firstCapturedAt.isAfter(evaluatedAt) }
-            .flatMap {
-                currentCoroutineContext().ensureActive()
-                sampleProducer.produce(it, observations)
-            }
+        return matchedSamples(historyStore.readSince(coordinate, from), observations, evaluatedAt)
+    }
+
+    private fun StoredVerificationForecastRun.officialRainIntervals(at: Instant) =
+        hourly.asSequence().filter { it.precipitationMm != null }.mapNotNull { it.precipitationInterval }
+            .filter { it.duration in rainDurations && firstCapturedAt <= it.start && it.end <= at }
+
+    private fun officialRain(history: List<StoredVerificationForecastRun>, at: Instant) =
+        history.asSequence().filter {
+            it.provider == ForecastProvider.NOAA_NOMADS || it.provider == ForecastProvider.ECMWF_OPEN_DATA ||
+                it.provider == ForecastProvider.DWD_OPEN_DATA
+        }
+            .flatMap { it.officialRainIntervals(at) }
+
+    private suspend fun storedRain(
+        coordinate: ForecastCoordinate,
+        elevation: Int?,
+        at: Instant,
+    ): StoredVerificationObservationSeries? = readStoredSeries(
+        setOf(GHCNH_SOURCE_ID), coordinate, elevation, at.minus(M4_SAMPLE_WINDOW), at,
+        stopAfter = { it.precipitationObservations.isNotEmpty() },
+    ).firstOrNull { it.precipitationObservations.isNotEmpty() }?.copy(surfaceObservations = emptyList())
+
+    private suspend fun matchedSamples(
+        history: List<StoredVerificationForecastRun>,
+        surface: StoredVerificationObservationSeries,
+        at: Instant,
+    ): List<VerificationSample> =
+        history.filter { it.isDailyWeightCapture() && !it.firstCapturedAt.isAfter(at) }.flatMap { run ->
+            currentCoroutineContext().ensureActive()
+            sampleProducer.produce(run, surface)
+        }
+
+    private suspend fun supplementRain(
+        coordinate: ForecastCoordinate,
+        elevation: Int?,
+        at: Instant,
+    ) {
+        lastRainAttempt?.let { (target, height, previous) ->
+            if (target == coordinate && height == elevation && at >= previous &&
+                at < previous.plus(Duration.ofDays(1))
+            ) return
+        }
+        val recent = storedRain(coordinate, elevation, at)?.precipitationObservations
+            ?.any { it.interval.end >= at.minus(Duration.ofDays(1)) } == true
+        if (recent) return
+        lastRainAttempt = Triple(coordinate, elevation, at)
+        try {
+            refreshObservations(coordinate, elevation, at.minus(M4_SAMPLE_WINDOW), at, rainOnly = true)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            diagnostics.m4ObservationIssue(ForecastDiagnosticFailure(
+                ForecastDiagnosticStage.GHCNH_SUPPLEMENT, ForecastDiagnosticFailureReason.UNEXPECTED,
+            ))
+        }
     }
 
     suspend fun catchUp(
@@ -312,11 +365,14 @@ internal class M4VerificationEvidenceCoordinator(
             observations = it
         }
         if (observations?.isFreshWis2(evaluatedAt) == true) {
+            if (officialRain(history, evaluatedAt).any()) {
+                supplementRain(coordinate, elevationMeters, evaluatedAt)
+            }
             return AcquiredEvidence(history, observations)
         }
 
         val shouldRefreshObservations =
-            observations == null ||
+            observations == null || observations.surfaceObservations.isEmpty() ||
                 (
                     (attemptedRunAcquisition || individualRuns.isNotEmpty()) &&
                         observations.latestEvidenceAt()
@@ -329,7 +385,7 @@ internal class M4VerificationEvidenceCoordinator(
                 elevationMeters = elevationMeters,
                 startInclusive = fromInclusive,
                 endExclusive = evaluatedAt,
-            ) ?: observations
+            )?.takeIf { it.surfaceObservations.isNotEmpty() || observations == null } ?: observations
         }
 
         return AcquiredEvidence(history, observations)
@@ -372,6 +428,11 @@ internal class M4VerificationEvidenceCoordinator(
             selectedObservations.surfaceObservations.size + selectedObservations.precipitationObservations.size
         } else 0
         if (diagnostics.collecting) {
+            val intervals = officialRain(history, evaluatedAt).toHashSet()
+            val rain = if (selectedObservations.precipitationObservations.isEmpty() && intervals.isNotEmpty()) {
+                storedRain(coordinate, elevationMeters, evaluatedAt)?.precipitationObservations.orEmpty()
+            } else selectedObservations.precipitationObservations
+            diagnostics.m4PrecipitationObservations(rain.size, rain.map { it.interval }.distinct().count { it in intervals })
             diagnostics.m4ObservationSource(
                 if (selectedObservations.station.sourceId in WIS2_SURFACE_SOURCE_IDS) ForecastObservationSource.WIS2
                 else ForecastObservationSource.GHCNH,
@@ -380,13 +441,7 @@ internal class M4VerificationEvidenceCoordinator(
         }
         currentCoroutineContext().ensureActive()
         diagnostics.m4Stage(M4DiagnosticStage.SAMPLE_MATCHING)
-        val samples = history.filter { it.isDailyWeightCapture() && !it.firstCapturedAt.isAfter(evaluatedAt) }.flatMap { run ->
-            currentCoroutineContext().ensureActive()
-            sampleProducer.produce(
-                forecast = run,
-                observations = selectedObservations,
-            )
-        }
+        val samples = matchedSamples(history, selectedObservations, evaluatedAt)
         if (diagnostics.collecting) {
             diagnostics.m4Evidence(
                 observationCount = observationCount,
@@ -418,8 +473,11 @@ internal class M4VerificationEvidenceCoordinator(
             stopAfter = { it.isFreshWis2(endInclusive) },
         )
         wis2.firstOrNull { it.isFreshWis2(endInclusive) }?.let { return it }
-        return readStoredSeries(setOf(GHCNH_SOURCE_ID), coordinate, elevationMeters, fromInclusive, endInclusive, stopAfter = { true })
-            .firstOrNull() ?: wis2.firstOrNull()
+        val ghcnh = readStoredSeries(
+            setOf(GHCNH_SOURCE_ID), coordinate, elevationMeters, fromInclusive, endInclusive,
+            stopAfter = { it.surfaceObservations.isNotEmpty() },
+        )
+        return ghcnh.firstOrNull { it.surfaceObservations.isNotEmpty() } ?: wis2.firstOrNull() ?: ghcnh.firstOrNull()
     }
 
     private suspend fun readStoredSeries(
@@ -501,6 +559,7 @@ internal class M4VerificationEvidenceCoordinator(
         elevationMeters: Int?,
         startInclusive: Instant,
         endExclusive: Instant,
+        rainOnly: Boolean = false,
     ): StoredVerificationObservationSeries? {
         if (!startInclusive.isBefore(endExclusive)) return null
         currentCoroutineContext().ensureActive()
@@ -515,7 +574,7 @@ internal class M4VerificationEvidenceCoordinator(
         diagnostics.m4Stage(M4DiagnosticStage.OBSERVATION_ACQUISITION)
         val series = when (
             val result = observationSource.observations(
-                candidates = candidates,
+                candidates = if (rainOnly) candidates.take(1) else candidates,
                 startInclusive = startInclusive,
                 endExclusive = endExclusive,
             )
@@ -525,15 +584,16 @@ internal class M4VerificationEvidenceCoordinator(
         }
 
         currentCoroutineContext().ensureActive()
+        if (rainOnly && series.precipitationObservations.isEmpty()) return null
         diagnostics.m4Stage(M4DiagnosticStage.OBSERVATION_ARCHIVE)
         observationStore.archive(
             station = series.station,
-            surfaceObservations = series.surfaceObservations,
+            surfaceObservations = if (rainOnly) emptyList() else series.surfaceObservations,
             precipitationObservations = series.precipitationObservations,
         )
         return StoredVerificationObservationSeries(
             station = series.station,
-            surfaceObservations = series.surfaceObservations,
+            surfaceObservations = if (rainOnly) emptyList() else series.surfaceObservations,
             precipitationObservations = series.precipitationObservations,
         )
     }

@@ -60,6 +60,14 @@ internal data class VerificationSurfaceObservationEntity(
     val windSpeedMps: Double?,
     @ColumnInfo(name = "wind_direction_degrees")
     val windDirectionDegrees: Double?,
+    @ColumnInfo(name = "temperature_available_at")
+    val temperatureAvailableAt: String? = null,
+    @ColumnInfo(name = "pressure_available_at")
+    val pressureAvailableAt: String? = null,
+    @ColumnInfo(name = "wind_speed_available_at")
+    val windSpeedAvailableAt: String? = null,
+    @ColumnInfo(name = "wind_direction_available_at")
+    val windDirectionAvailableAt: String? = null,
 )
 
 @Entity(
@@ -100,4 +108,6 @@ internal data class VerificationPrecipitationObservationEntity(
     val intervalEndNano: Int,
     @ColumnInfo(name = "amount_mm")
     val amountMm: Double,
+    @ColumnInfo(name = "amount_available_at")
+    val amountAvailableAt: String? = null,
 )

@@ -23,6 +23,7 @@ interface ForecastDiagnosticProbe {
     fun m4RunAcquisition(attempted: Boolean) {}
     fun m4StoredRuns(count: Int) {}
     fun m4ObservationSource(source: ForecastObservationSource?) {}
+    fun m4PrecipitationObservations(count: Int, overlaps: Int) {}
     fun m4Evidence(observationCount: Int, samples: Map<ForecastWeightParameter, Int>) {}
     fun m4Stage(stage: M4DiagnosticStage) {}
     fun m4RunResults(acquired: Int, failed: Int, retained: Int, skipped: Int = 0) {}
@@ -98,6 +99,7 @@ enum class ForecastDiagnosticStage {
     GHCNH_AVAILABILITY_DOWNLOAD,
     GHCNH_AVAILABILITY_PARSE,
     GHCNH_STATION_SELECTION,
+    GHCNH_SUPPLEMENT,
     GHCNH_YEAR_DOWNLOAD,
     GHCNH_YEAR_PARSE,
     GHCNH_NORMALIZATION,

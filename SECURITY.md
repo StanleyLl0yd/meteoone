@@ -65,6 +65,6 @@ The M0 research harness contains one documented exception: the public Roshydrome
 - Semgrep provides blocking SAST on pull requests and main;
 - Qodana provides scheduled/manual whole-repository defense-in-depth analysis;
 - Dependabot covers Gradle and GitHub Actions;
-- CodeQL runs real compiled Java/Kotlin analysis on pull requests, `main`, the weekly schedule, and manual dispatch. The workflow explicitly selects stable CodeQL 2.27.1 while the pinned action's default bundle remains 2.27.0; Dependency Review runs on pull requests.
+- CodeQL runs real compiled Java/Kotlin analysis on pull requests, `main`, the weekly schedule, and manual dispatch. The [workflow](.github/workflows/codeql.yml) pins the analysis bundle. Dependency Review runs on pull requests.
 
 See `docs/security/SECURITY_BASELINE.md`, `docs/security/CI_SECURITY.md`, and `docs/release/SIGNING.md`.

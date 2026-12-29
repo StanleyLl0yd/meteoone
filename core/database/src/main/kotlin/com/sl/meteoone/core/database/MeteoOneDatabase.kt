@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         VerificationSurfaceObservationEntity::class,
         VerificationPrecipitationObservationEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 internal abstract class MeteoOneDatabase : RoomDatabase() {
@@ -309,5 +309,15 @@ internal val MIGRATION_4_5 = object : Migration(4, 5) {
         )
         db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_forecast_publications_snapshot_key` ON `forecast_publications` (`snapshot_key`)")
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_forecast_publications_target_key_sequence` ON `forecast_publications` (`target_key`, `sequence`)")
+    }
+}
+
+internal val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        // Existing measurements have no trustworthy receipt time.
+        for (field in listOf("temperature", "pressure", "wind_speed", "wind_direction")) {
+            db.execSQL("ALTER TABLE verification_surface_observations ADD COLUMN ${field}_available_at TEXT")
+        }
+        db.execSQL("ALTER TABLE verification_precipitation_observations ADD COLUMN amount_available_at TEXT")
     }
 }

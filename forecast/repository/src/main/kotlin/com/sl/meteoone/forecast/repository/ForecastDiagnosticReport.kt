@@ -78,6 +78,8 @@ data class ForecastDiagnosticReport(
     val m4DeliveredRunResults: ForecastM4DeliveredRunResults? = null,
     val m4IndividualRunResults: ForecastM4IndividualRunResults? = null,
     val m4PublicationHints: Int? = null,
+    val officialRainOverlaps: Int = 0,
+    val precipitationObservationCount: Int = 0,
 ) {
     /** Strict field allowlist: no coordinates, station IDs, paths, URLs or network exceptions. */
     fun sanitizedText(version: String, abi: String): String = buildString {
@@ -120,6 +122,8 @@ data class ForecastDiagnosticReport(
             )
         }
         appendLine("M4 GHCNh observations: $ghcnhObservations")
+        appendLine("Official rain interval overlaps (coverage only): $officialRainOverlaps")
+        appendLine("M4 GHCNh precipitation intervals: $precipitationObservationCount")
         appendLine("M4 WIS2 observations: $wis2Observations")
         appendLine("M4 observation source: ${selectedObservationSource?.name ?: "NONE"}")
         observationIssues.forEach { (issue, count) ->
@@ -222,6 +226,8 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
         linkedMapOf<Triple<ForecastWeightParameter, Boolean, ForecastDiagnosticFallbackReason?>, Int>()
     private var attemptedRuns = false
     private var runCount = 0
+    private var overlapsCount = 0
+    private var rainCount = 0
     private var observationCount = 0
     private var selectedObservationSource: ForecastObservationSource? = null
     private var sampleCounts = emptyMap<ForecastWeightParameter, Int>()
@@ -264,6 +270,8 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
             },
             exactRunAcquisitionAttempted = attemptedRuns,
             storedRuns = runCount,
+            precipitationObservationCount = rainCount,
+            officialRainOverlaps = overlapsCount,
             ghcnhObservations = if (selectedObservationSource == ForecastObservationSource.WIS2) 0 else observationCount,
             wis2Observations = if (selectedObservationSource == ForecastObservationSource.WIS2) observationCount else 0,
             selectedObservationSource = selectedObservationSource,
@@ -349,6 +357,12 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
     }
 
     @Synchronized
+    override fun m4PrecipitationObservations(count: Int, overlaps: Int) {
+        if (active) overlapsCount = overlaps.coerceIn(0, MAX_DIAGNOSTIC_COUNT)
+        if (active) rainCount = count.coerceIn(0, MAX_DIAGNOSTIC_COUNT)
+    }
+
+    @Synchronized
     override fun m4Evidence(observationCount: Int, samples: Map<ForecastWeightParameter, Int>) {
         if (!active) return
         this.observationCount = observationCount.coerceIn(0, MAX_DIAGNOSTIC_COUNT)
@@ -420,6 +434,8 @@ internal class RefreshDiagnosticRecorder : ForecastDiagnosticProbe {
         weightCounts.clear()
         attemptedRuns = false
         runCount = 0
+        overlapsCount = 0
+        rainCount = 0
         observationCount = 0
         selectedObservationSource = null
         sampleCounts = emptyMap()

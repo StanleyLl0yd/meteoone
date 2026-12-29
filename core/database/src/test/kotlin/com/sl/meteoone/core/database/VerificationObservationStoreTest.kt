@@ -393,6 +393,24 @@ class VerificationObservationStoreTest {
         assertNull(store().readSince(station.sourceId, station.stationId, Instant.EPOCH))
     }
 
+    @Test
+    fun firstAvailabilityIsImmutablePerFieldAndInterval() = runBlocking {
+        val t = now.minusSeconds(600)
+        val rain = precipitation(t.minusSeconds(3600), t, 0.0)
+        val first = surface(t, temperatureC = 1.0)
+        store().archive(station, listOf(first), listOf(rain))
+        val later = now.plusNanos(123)
+        val writer = store(clock = Clock.fixed(later, ZoneOffset.UTC))
+        writer.archive(station, listOf(first.copy(pressureSeaLevelHpa = 1010.0)), listOf(rain))
+        val dao = database.verificationObservationDao()
+        val row = dao.readSurfaceSince(station.sourceId, station.stationId, t.epochSecond, 0).single()
+        assertEquals(now.toString(), row.temperatureAvailableAt)
+        assertEquals(later.toString(), row.pressureAvailableAt)
+        assertNull(row.windSpeedAvailableAt)
+        val amount = dao.readPrecipitationSince(station.sourceId, station.stationId, t.epochSecond, 0).single()
+        assertEquals(now.toString(), amount.amountAvailableAt)
+    }
+
     private fun store(
         retention: Duration = Duration.ofDays(180),
         clock: Clock = Clock.fixed(now, ZoneOffset.UTC),
