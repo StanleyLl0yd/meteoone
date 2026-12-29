@@ -19,6 +19,8 @@ private const val MAX_REVISIONS_PER_TIME = 4
 private val CACHE_WINDOW = Duration.ofHours(24)
 private val ACQUISITION_BUDGET = Duration.ofSeconds(45)
 
+// Used by the Android M4VerificationEvidenceCoordinator.
+@Suppress("unused")
 val WIS2_SURFACE_SOURCE_IDS: Set<String> = Wis2SynopCentre.entries.map { "wmo-wis2-synop:${it.path}" }.toSet()
 
 internal data class Wis2CatalogEntry(
@@ -242,6 +244,7 @@ class Wis2SurfaceAcquirer internal constructor(
     }
 
     companion object {
+        @Suppress("unused") // Android coordinator factory
         fun default(decoder: Wis2SurfaceDecoder): Wis2SurfaceAcquirer =
             Wis2SurfaceAcquirer(Wis2SynopSource(DefaultBoundedHttpsTransport()), decoder)
     }

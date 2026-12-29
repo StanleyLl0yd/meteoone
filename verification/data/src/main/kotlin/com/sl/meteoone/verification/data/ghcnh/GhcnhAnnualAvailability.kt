@@ -152,7 +152,7 @@ private class AnnualListingHandler(
     override fun characters(ch: CharArray, start: Int, length: Int) {
         if (capture != null) {
             require(value.length + length <= 512)
-            value.append(ch, start, length)
+            value.appendRange(ch, start, start + length)
         }
     }
 
