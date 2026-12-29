@@ -16,7 +16,7 @@ class GhcnhAnnualAvailabilityTest {
     fun preservesSplitStationKeyInsideListing() {
         val id = "RSM00000001"
         val body = listing("RSM", 2026, listOf(id), false).decodeToString()
-            .replace(id, "RSM<![CDATA[0000]]>0001")
+            .replace(id, "RSM&#48;0000001")
         assertEquals(setOf(id), parseAnnualListing(body.encodeToByteArray(), "RSM", 2026).stationIds)
     }
 

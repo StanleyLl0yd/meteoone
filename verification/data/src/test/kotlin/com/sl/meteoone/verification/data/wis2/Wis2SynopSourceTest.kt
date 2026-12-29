@@ -21,7 +21,7 @@ class Wis2SynopSourceTest {
 
     @Test
     fun preservesSplitObjectKeyInsideListing() {
-        val split = key.take(3) + "<![CDATA[" + key.substring(3, 8) + "]]>" + key.drop(8)
+        val split = key.take(3) + "&#${key[3].code};" + key.drop(4)
         val xml = listing(listOf(key)).replace(key, split)
         val source = Wis2SynopSource(RecordingTransport { response(xml.encodeToByteArray()) })
         val result = assertIs<Wis2ReadResult.Available<List<Wis2SynopObject>>>(source.listDay(station, day))

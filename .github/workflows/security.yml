@@ -82,7 +82,7 @@ jobs:
         uses: JetBrains/qodana-action@190c8a80ad0bd07a33eab63aa7f0c2f36ce6c623 # v2026.3.4
         with:
           args: >-
-            --image jetbrains/qodana-jvm-community@sha256:68b958e80146950bbd4b45972ac319a74f564a29cb9d46ce016d81e6613ef663
+            --image jetbrains/qodana-jvm-community@sha256:3db2bdb1d846ddeca9f600a6737bc82b3993067e07e572ba7bf791d9fe41a9bf
             --within-docker true
             --volume ${{ runner.temp }}/qodana-jdk17:/opt/meteoone-jdk17:ro
             --env JAVA_HOME=/opt/meteoone-jdk17
