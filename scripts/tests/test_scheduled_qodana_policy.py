@@ -13,7 +13,7 @@ class ScheduledQodanaPolicyTest(unittest.TestCase):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn(
             "jetbrains/qodana-jvm-community@sha256:"
-            "3db2bdb1d846ddeca9f600a6737bc82b3993067e07e572ba7bf791d9fe41a9bf",
+            "68b958e80146950bbd4b45972ac319a74f564a29cb9d46ce016d81e6613ef663",
             workflow,
         )
         self.assertIn("cp -aL", workflow)

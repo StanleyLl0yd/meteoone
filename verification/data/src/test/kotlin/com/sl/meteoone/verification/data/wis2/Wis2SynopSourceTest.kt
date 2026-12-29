@@ -20,6 +20,15 @@ class Wis2SynopSourceTest {
     private val key = station.objectKey(stamp)
 
     @Test
+    fun preservesSplitObjectKeyInsideListing() {
+        val split = key.take(3) + "<![CDATA[" + key.substring(3, 8) + "]]>" + key.drop(8)
+        val xml = listing(listOf(key)).replace(key, split)
+        val source = Wis2SynopSource(RecordingTransport { response(xml.encodeToByteArray()) })
+        val result = assertIs<Wis2ReadResult.Available<List<Wis2SynopObject>>>(source.listDay(station, day))
+        assertEquals(listOf(Wis2SynopObject(station, stamp, 12)), result.value)
+    }
+
+    @Test
     fun exactStationDayListingAndObjectAreBounded() {
         val payload = byteArrayOf(66, 85, 70, 82, 0, 0, 12, 4, 55, 55, 55, 55)
         val transport = RecordingTransport { request ->
