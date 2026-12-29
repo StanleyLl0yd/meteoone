@@ -96,11 +96,16 @@ internal interface ForecastSourceExecutor {
 
 internal class ProductionForecastSourceExecutor(
     private val httpAdapter: ForecastHttpAdapter,
-    private val gribDecoder: GribFieldDecoder,
+    gribDecoder: GribFieldDecoder,
     private val openMeteoMapper: OpenMeteoForecastMapper = OpenMeteoForecastMapper(),
     private val officialMapper: OfficialGribForecastMapper = OfficialGribForecastMapper(),
     private val diagnostics: ForecastDiagnosticProbe = NoOpForecastDiagnosticProbe,
 ) : ForecastSourceExecutor {
+    // Network calls may overlap. Only one decode may enter the shared session.
+    private val decoder = GribFieldDecoder { request ->
+        synchronized(gribDecoder) { gribDecoder.decode(request) }
+    }
+
     override fun openMeteo(
         model: OpenMeteoModel,
         coordinate: ForecastCoordinate,
@@ -136,7 +141,7 @@ internal class ProductionForecastSourceExecutor(
             httpAdapter.newOrdinaryCall(plan.request).requireBody("NOAA GFS")
         }
         val fields = stage(provider, family, ForecastDiagnosticStage.GRIB_DECODE) {
-            gribDecoder.decode(GribDecodeRequest.noaa(payload, plan))
+            decoder.decode(GribDecodeRequest.noaa(payload, plan))
         }
         return stage(provider, family, ForecastDiagnosticStage.FORECAST_MAPPING) {
             officialMapper.map(plan.provider, plan.modelRun, generatedAt, location, fields)
@@ -169,7 +174,7 @@ internal class ProductionForecastSourceExecutor(
             httpAdapter.newFieldRangeCall(rangePlan).requireBody("ECMWF IFS field")
         }
         val fields = stage(provider, family, ForecastDiagnosticStage.GRIB_DECODE) {
-            gribDecoder.decode(GribDecodeRequest.ecmwf(payload, rangePlan, coordinate))
+            decoder.decode(GribDecodeRequest.ecmwf(payload, rangePlan, coordinate))
         }
         return stage(provider, family, ForecastDiagnosticStage.FORECAST_MAPPING) {
             officialMapper.map(plan.provider, plan.modelRun, generatedAt, location, fields)
@@ -192,7 +197,7 @@ internal class ProductionForecastSourceExecutor(
             httpAdapter.newOrdinaryCall(plan.request).requireBody("DWD ICON field")
         }
         val fields = stage(provider, family, ForecastDiagnosticStage.GRIB_DECODE) {
-            gribDecoder.decode(
+            decoder.decode(
                 GribDecodeRequest.dwd(
                     payload = payload,
                     plan = plan,
@@ -371,23 +376,26 @@ class M1ForecastEngine internal constructor(
         val attempts = planAttempts(location, generatedAt)
         val started = System.nanoTime()
         val completions = Channel<ForecastSourceResult>(attempts.size)
-        val groups = attempts.groupBy { it.provider == ForecastProvider.OPEN_METEO }
+        val (normalized, official) = attempts.partition { it.provider == ForecastProvider.OPEN_METEO }
         val acquisitionScope = this
-        groups.values.forEach { group ->
-            launch(Dispatchers.IO) {
-                try {
-                    for (source in group) {
-                        currentCoroutineContext().ensureActive()
-                        val result = executeBounded(source, started)
-                        currentCoroutineContext().ensureActive()
-                        completions.send(result)
-                    }
-                } catch (cancelled: CancellationException) {
-                    acquisitionScope.cancel(cancelled)
-                    throw cancelled
+        fun worker(next: () -> SourceAttempt?) = launch(Dispatchers.IO) {
+            try {
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val source = next() ?: break
+                    val result = executeBounded(source, started)
+                    currentCoroutineContext().ensureActive()
+                    completions.send(result)
                 }
+            } catch (cancelled: CancellationException) {
+                acquisitionScope.cancel(cancelled)
+                throw cancelled
             }
         }
+        val proxy = ArrayDeque(normalized)
+        worker { proxy.removeFirstOrNull() }
+        val queue = java.util.concurrent.ConcurrentLinkedQueue(official)
+        repeat(minOf(2, official.size)) { worker { queue.poll() } }
         val byIdentity = mutableMapOf<ForecastSourceIdentity, ForecastSourceResult>()
         var lastIdentities = emptySet<ForecastSourceIdentity>()
         repeat(attempts.size) {

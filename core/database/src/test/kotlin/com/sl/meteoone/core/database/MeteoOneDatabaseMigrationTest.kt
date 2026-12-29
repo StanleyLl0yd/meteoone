@@ -63,7 +63,7 @@ class MeteoOneDatabaseMigrationTest {
         }
 
         val latest = Room.databaseBuilder(context, MeteoOneDatabase::class.java, databaseName)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
             .allowMainThreadQueries()
             .build()
         try {
@@ -146,7 +146,7 @@ class MeteoOneDatabaseMigrationTest {
             context,
             MeteoOneDatabase::class.java,
             migrationDatabaseName,
-        ).addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+        ).addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
             .allowMainThreadQueries()
             .build()
         try {
@@ -159,6 +159,33 @@ class MeteoOneDatabaseMigrationTest {
         } finally {
             latest.close()
             context.deleteDatabase(migrationDatabaseName)
+        }
+    }
+
+    @Test
+    fun legacyReceiptRemainsUnknownEvenAfterDuplicateImport() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.deleteDatabase(databaseName)
+        migrationHelper.createDatabase(databaseName, 5).use { db ->
+            db.execSQL("INSERT INTO verification_observation_stations VALUES ('source', 'station', 0.0, 0.0, NULL)")
+            db.execSQL("INSERT INTO verification_surface_observations VALUES ('source', 'station', 1000, 0, 2.0, NULL, NULL, NULL)")
+        }
+        val latest = Room.databaseBuilder(context, MeteoOneDatabase::class.java, databaseName)
+            .addMigrations(MIGRATION_5_6)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = latest.verificationObservationDao()
+            val old = dao.readSurfaceSince("source", "station", 0, 0).single()
+            assertEquals(2.0, old.temperatureC)
+            assertEquals(null, old.temperatureAvailableAt)
+            val station = assertNotNull(dao.readStationForSeries("source", "station"))
+            val duplicate = old.copy(temperatureAvailableAt = "2026-01-01T00:00:00Z")
+            dao.archive(station, listOf(duplicate), emptyList(), 0, 0)
+            assertEquals(old, dao.readSurfaceSince("source", "station", 0, 0).single())
+        } finally {
+            latest.close()
+            context.deleteDatabase(databaseName)
         }
     }
 

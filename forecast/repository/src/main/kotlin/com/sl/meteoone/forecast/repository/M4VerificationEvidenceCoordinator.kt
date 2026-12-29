@@ -157,6 +157,7 @@ internal class M4VerificationEvidenceCoordinator(
     private val lastIndividualAttempts = mutableMapOf<ExactRunSourceIdentity, Instant>()
     private var lastPublicationHintAttempt: Instant? = null
     private var publicationHints = emptyMap<ModelFamily, Instant>()
+    private var lastRainAttempt: Triple<ForecastCoordinate, Int?, Instant>? = null
     private var lastWis2Attempt: Triple<ForecastCoordinate, Int?, Instant>? = null
 
     suspend fun prepareStoredSamples(
@@ -167,12 +168,68 @@ internal class M4VerificationEvidenceCoordinator(
         val from = evaluatedAt.minus(M4_SAMPLE_WINDOW)
         val observations = readBestStoredSeries(coordinate, elevationMeters, from, evaluatedAt)
             ?: return emptyList()
-        return historyStore.readSince(coordinate, from)
-            .filter { it.isDailyWeightCapture() && !it.firstCapturedAt.isAfter(evaluatedAt) }
-            .flatMap {
-                currentCoroutineContext().ensureActive()
-                sampleProducer.produce(it, observations)
-            }
+        return matchedSamples(historyStore.readSince(coordinate, from), observations, coordinate, elevationMeters, evaluatedAt)
+    }
+
+    private fun StoredVerificationForecastRun.hasMatureRain(at: Instant): Boolean =
+        isDailyWeightCapture() && !firstCapturedAt.isAfter(at) && hourly.any {
+            it.precipitationMm != null && it.precipitationInterval != null && !it.validTime.isAfter(at)
+        }
+
+    private suspend fun storedRain(
+        coordinate: ForecastCoordinate,
+        elevation: Int?,
+        at: Instant,
+    ): StoredVerificationObservationSeries? = readStoredSeries(
+        setOf(GHCNH_SOURCE_ID), coordinate, elevation, at.minus(M4_SAMPLE_WINDOW), at,
+        stopAfter = { it.precipitationObservations.isNotEmpty() },
+    ).firstOrNull { it.precipitationObservations.isNotEmpty() }?.copy(surfaceObservations = emptyList())
+
+    private suspend fun matchedSamples(
+        history: List<StoredVerificationForecastRun>,
+        surface: StoredVerificationObservationSeries,
+        coordinate: ForecastCoordinate,
+        elevation: Int?,
+        at: Instant,
+    ): List<VerificationSample> {
+        val eligible = history.filter { it.isDailyWeightCapture() && !it.firstCapturedAt.isAfter(at) }
+        val rain = if (surface.station.sourceId in WIS2_SURFACE_SOURCE_IDS &&
+            surface.precipitationObservations.isEmpty() && eligible.any { it.hasMatureRain(at) }
+        ) storedRain(coordinate, elevation, at) else null
+        diagnostics.m4PrecipitationObservations((rain ?: surface).precipitationObservations.size)
+        val intervals = rain?.precipitationObservations?.mapTo(hashSetOf()) { it.interval }
+        return eligible.flatMap { run ->
+            currentCoroutineContext().ensureActive()
+            val primary = sampleProducer.produce(run, surface)
+            if (rain != null && intervals != null && run.hourly.any { it.precipitationInterval in intervals }) {
+                primary + sampleProducer.produce(run, rain)
+            } else primary
+        }
+    }
+
+    private suspend fun supplementRain(
+        coordinate: ForecastCoordinate,
+        elevation: Int?,
+        at: Instant,
+    ) {
+        lastRainAttempt?.let { (target, height, previous) ->
+            if (target == coordinate && height == elevation && at >= previous &&
+                at < previous.plus(Duration.ofDays(1))
+            ) return
+        }
+        val recent = storedRain(coordinate, elevation, at)?.precipitationObservations
+            ?.any { it.interval.end >= at.minus(Duration.ofDays(1)) } == true
+        if (recent) return
+        lastRainAttempt = Triple(coordinate, elevation, at)
+        try {
+            refreshObservations(coordinate, elevation, at.minus(M4_SAMPLE_WINDOW), at, rainOnly = true)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            diagnostics.m4ObservationIssue(ForecastDiagnosticFailure(
+                ForecastDiagnosticStage.GHCNH_YEAR_DOWNLOAD, ForecastDiagnosticFailureReason.UNEXPECTED,
+            ))
+        }
     }
 
     suspend fun catchUp(
@@ -312,6 +369,9 @@ internal class M4VerificationEvidenceCoordinator(
             observations = it
         }
         if (observations?.isFreshWis2(evaluatedAt) == true) {
+            if (history.any { it.hasMatureRain(evaluatedAt) }) {
+                supplementRain(coordinate, elevationMeters, evaluatedAt)
+            }
             return AcquiredEvidence(history, observations)
         }
 
@@ -380,13 +440,7 @@ internal class M4VerificationEvidenceCoordinator(
         }
         currentCoroutineContext().ensureActive()
         diagnostics.m4Stage(M4DiagnosticStage.SAMPLE_MATCHING)
-        val samples = history.filter { it.isDailyWeightCapture() && !it.firstCapturedAt.isAfter(evaluatedAt) }.flatMap { run ->
-            currentCoroutineContext().ensureActive()
-            sampleProducer.produce(
-                forecast = run,
-                observations = selectedObservations,
-            )
-        }
+        val samples = matchedSamples(history, selectedObservations, coordinate, elevationMeters, evaluatedAt)
         if (diagnostics.collecting) {
             diagnostics.m4Evidence(
                 observationCount = observationCount,
@@ -501,6 +555,7 @@ internal class M4VerificationEvidenceCoordinator(
         elevationMeters: Int?,
         startInclusive: Instant,
         endExclusive: Instant,
+        rainOnly: Boolean = false,
     ): StoredVerificationObservationSeries? {
         if (!startInclusive.isBefore(endExclusive)) return null
         currentCoroutineContext().ensureActive()
@@ -515,7 +570,7 @@ internal class M4VerificationEvidenceCoordinator(
         diagnostics.m4Stage(M4DiagnosticStage.OBSERVATION_ACQUISITION)
         val series = when (
             val result = observationSource.observations(
-                candidates = candidates,
+                candidates = if (rainOnly) candidates.take(1) else candidates,
                 startInclusive = startInclusive,
                 endExclusive = endExclusive,
             )
@@ -525,15 +580,16 @@ internal class M4VerificationEvidenceCoordinator(
         }
 
         currentCoroutineContext().ensureActive()
+        if (rainOnly && series.precipitationObservations.isEmpty()) return null
         diagnostics.m4Stage(M4DiagnosticStage.OBSERVATION_ARCHIVE)
         observationStore.archive(
             station = series.station,
-            surfaceObservations = series.surfaceObservations,
+            surfaceObservations = if (rainOnly) emptyList() else series.surfaceObservations,
             precipitationObservations = series.precipitationObservations,
         )
         return StoredVerificationObservationSeries(
             station = series.station,
-            surfaceObservations = series.surfaceObservations,
+            surfaceObservations = if (rainOnly) emptyList() else series.surfaceObservations,
             precipitationObservations = series.precipitationObservations,
         )
     }

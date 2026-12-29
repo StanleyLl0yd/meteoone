@@ -79,6 +79,7 @@ internal class RoomVerificationObservationStore(
     ): VerificationObservationArchiveResult {
         validateStation(station)
         val now = clock.instant()
+        val availableAt = now.toString()
         val cutoff = now.minus(retention)
 
         require(surfaceObservations.map { it.observedAt }.distinct().size == surfaceObservations.size) {
@@ -106,7 +107,12 @@ internal class RoomVerificationObservationStore(
                 skippedExpiredSurface += 1
                 null
             } else {
-                observation.toEntity()
+                observation.toEntity().copy(
+                    temperatureAvailableAt = observation.temperatureC?.let { availableAt },
+                    pressureAvailableAt = observation.pressureSeaLevelHpa?.let { availableAt },
+                    windSpeedAvailableAt = observation.windSpeedMps?.let { availableAt },
+                    windDirectionAvailableAt = observation.windDirectionDegrees?.let { availableAt },
+                )
             }
         }
 
@@ -122,7 +128,7 @@ internal class RoomVerificationObservationStore(
                 skippedExpiredPrecipitation += 1
                 null
             } else {
-                observation.toEntity()
+                observation.toEntity().copy(amountAvailableAt = availableAt)
             }
         }
 

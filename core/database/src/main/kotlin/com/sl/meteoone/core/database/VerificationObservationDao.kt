@@ -241,7 +241,7 @@ internal abstract class VerificationObservationDao {
                 ) {
                     "Verification precipitation observation disappeared during archival"
                 }
-                check(existing == row) {
+                check(existing.amountMm == row.amountMm) {
                     "Verification precipitation observation conflicts with immutable evidence"
                 }
                 existingPrecipitation += 1
@@ -290,6 +290,10 @@ private fun VerificationSurfaceObservationEntity.mergeNonConflicting(
     }
 
     return copy(
+        temperatureAvailableAt = if (temperatureC == null) incoming.temperatureAvailableAt else temperatureAvailableAt,
+        pressureAvailableAt = if (pressureSeaLevelHpa == null) incoming.pressureAvailableAt else pressureAvailableAt,
+        windSpeedAvailableAt = if (windSpeedMps == null) incoming.windSpeedAvailableAt else windSpeedAvailableAt,
+        windDirectionAvailableAt = if (windDirectionDegrees == null) incoming.windDirectionAvailableAt else windDirectionAvailableAt,
         temperatureC = mergeField(temperatureC, incoming.temperatureC, "temperature"),
         pressureSeaLevelHpa = mergeField(
             pressureSeaLevelHpa,

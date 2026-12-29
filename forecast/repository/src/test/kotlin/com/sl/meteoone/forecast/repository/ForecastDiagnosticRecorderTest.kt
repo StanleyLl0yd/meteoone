@@ -76,6 +76,7 @@ class ForecastDiagnosticRecorderTest {
         val recorder = RefreshDiagnosticRecorder()
         recorder.start()
         recorder.m4ObservationSource(ForecastObservationSource.WIS2)
+        recorder.m4PrecipitationObservations(3)
         recorder.m4Evidence(12, mapOf(ForecastWeightParameter.TEMPERATURE to 5))
         recorder.m4ObservationIssue(ForecastDiagnosticFailure(
             ForecastDiagnosticStage.WIS2_ACQUISITION, ForecastDiagnosticFailureReason.NO_USABLE_OBSERVATIONS,
@@ -86,11 +87,13 @@ class ForecastDiagnosticRecorderTest {
         assertEquals(ForecastObservationSource.WIS2, report.selectedObservationSource)
         val text = report.sanitizedText("0.4.10", "arm64-v8a")
         assertTrue(text.contains("M4 WIS2 observations: 12"))
+        assertTrue(text.contains("M4 GHCNh precipitation intervals: 3"))
         assertTrue(text.contains("M4 observation source: WIS2"))
         assertTrue(text.contains("M4 WIS2 issue: stage=WIS2_ACQUISITION"))
         recorder.start()
         val next = recorder.finish(ForecastRefreshResult.Unavailable, now)
         assertEquals(0, next.wis2Observations)
+        assertEquals(0, next.precipitationObservationCount)
         assertEquals(null, next.selectedObservationSource)
     }
 

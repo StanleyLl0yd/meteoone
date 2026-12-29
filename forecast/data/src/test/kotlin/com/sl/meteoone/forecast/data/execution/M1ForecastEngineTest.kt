@@ -98,6 +98,7 @@ class M1ForecastEngineTest {
     fun parallelAcquisitionOverlapsProviderGroupsAndPreservesCanonicalOrdering() = runBlocking {
         val underlying = FakeForecastSourceExecutor()
         val officialStarted = CountDownLatch(1)
+        val ecmwfStarted = CountDownLatch(1)
         val openStarted = CountDownLatch(1)
         val executor = object : ForecastSourceExecutor by underlying {
             override fun noaa(
@@ -106,7 +107,16 @@ class M1ForecastEngineTest {
             ): SourceForecast {
                 officialStarted.countDown()
                 check(openStarted.await(5, TimeUnit.SECONDS))
+                check(ecmwfStarted.await(5, TimeUnit.SECONDS))
                 return underlying.noaa(modelRun, forecastHour, coordinate, location, generatedAt)
+            }
+            override fun ecmwf(
+                modelRun: Instant, forecastHour: Int, coordinate: ForecastCoordinate,
+                location: ForecastLocation, generatedAt: Instant,
+            ): SourceForecast {
+                ecmwfStarted.countDown()
+                check(officialStarted.await(5, TimeUnit.SECONDS))
+                return underlying.ecmwf(modelRun, forecastHour, coordinate, location, generatedAt)
             }
             override fun openMeteo(
                 model: OpenMeteoModel, coordinate: ForecastCoordinate,
@@ -514,7 +524,7 @@ class M1ForecastEngineTest {
         private val dwdHttpFailures: List<Int> = emptyList(),
         private val dwdReturnedRun: Instant? = null,
     ) : ForecastSourceExecutor {
-        val modelRuns = linkedSetOf<Instant>()
+        val modelRuns = java.util.Collections.synchronizedSet(linkedSetOf<Instant>())
         val noaaHours = mutableListOf<Int>()
         val ecmwfHours = mutableListOf<Int>()
         val dwdHours = mutableListOf<Int>()
