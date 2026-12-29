@@ -76,7 +76,7 @@ class ForecastDiagnosticRecorderTest {
         val recorder = RefreshDiagnosticRecorder()
         recorder.start()
         recorder.m4ObservationSource(ForecastObservationSource.WIS2)
-        recorder.m4PrecipitationObservations(3)
+        recorder.m4PrecipitationObservations(3, 1)
         recorder.m4Evidence(12, mapOf(ForecastWeightParameter.TEMPERATURE to 5))
         recorder.m4ObservationIssue(ForecastDiagnosticFailure(
             ForecastDiagnosticStage.WIS2_ACQUISITION, ForecastDiagnosticFailureReason.NO_USABLE_OBSERVATIONS,
@@ -93,6 +93,7 @@ class ForecastDiagnosticRecorderTest {
         recorder.start()
         val next = recorder.finish(ForecastRefreshResult.Unavailable, now)
         assertEquals(0, next.wis2Observations)
+        assertEquals(0, next.officialRainOverlaps)
         assertEquals(0, next.precipitationObservationCount)
         assertEquals(null, next.selectedObservationSource)
     }

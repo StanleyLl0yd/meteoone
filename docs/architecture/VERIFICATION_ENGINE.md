@@ -210,8 +210,8 @@ decision, including both components when direction is required. Missing,
 invalid or implausible times exclude the measurement from training. No
 production learner reads these columns.
 
-When fresh WIS2 supplies surface data but lacks precipitation, mature daily
-forecast intervals permit a supplemental GHCNh request during maintenance
+When fresh WIS2 supplies surface data but lacks precipitation, mature official
+forecast intervals of a supported duration captured by the interval start permit a supplemental GHCNh request during maintenance
 or explicit diagnosis. Limit the supplement to one ranked candidate and one
 attempt per 24 hours for the current target in a coordinator, skip recent
 archived rain, retain the original geography, network bounds and QC. A process
@@ -221,3 +221,8 @@ separate and count observed intervals independently of matched samples.
 Explicit 3-hour totals cannot verify a 1-hour forecast. The supported GHCNh
 duration list currently has no 1-hour field. Missing or generic precipitation
 does not qualify and WIS2 precipitation remains unadmitted.
+
+Report unique exact interval overlaps as coverage only, never as independent
+samples or weight inputs. Hourly Open-Meteo data alone cannot trigger an
+annual supplemental download. A rain-only archive cannot displace a station
+with usable surface data.

@@ -943,7 +943,7 @@ class M4VerificationEvidenceCoordinatorTest {
     }
 
     @Test
-    fun freshWis2RetainsSurfaceAndSupplementsOnlyExactRainIntervals() = runBlocking {
+    fun freshWis2RetainsSurfaceAndReportsOfficialRainCoverageOutsideWeights() = runBlocking {
         val wis = station.copy(sourceId = "wmo-wis2-synop:ru-roshydromet", stationId = "0-20000-0-26063")
         val run = storedRun(ModelFamily.NOAA_GFS, evaluatedAt.minus(Duration.ofHours(12)))
         val end = evaluatedAt.minusSeconds(3600)
@@ -974,8 +974,14 @@ class M4VerificationEvidenceCoordinatorTest {
             elevationDeltaMeters = 8.0,
         )
         var requests = 0
+        val recorder = RefreshDiagnosticRecorder()
+        val hourly = point.copy(precipitationInterval = com.sl.meteoone.core.model.ForecastInterval(end.minusSeconds(3600), end))
         fun coordinator(item: StoredVerificationForecastPoint) = M4VerificationEvidenceCoordinator(
-            historyStore = FakeHistoryStore(listOf(run.copy(hourly = listOf(item)))),
+            historyStore = FakeHistoryStore(listOf(
+                run.copy(hourly = listOf(hourly)),
+                run.copy(provider = ForecastProvider.NOAA_NOMADS, hourly = listOf(item)),
+            )),
+            diagnostics = recorder,
             observationStore = stored,
             exactRunSource = M4ExactRunSource { _, _, _, _, _, _ -> ExactRunAcquisitionResult(emptyList(), emptyList()) },
             wis2Source = M4FreshObservationSource { _, _, _, _, _ -> null },
@@ -990,20 +996,22 @@ class M4VerificationEvidenceCoordinatorTest {
                 ))
             },
         )
-        val source = coordinator(point)
-        assertTrue(source.prepareStoredSamples(coordinate, 12, evaluatedAt).none {
-            it.parameter == VerificationParameter.PRECIPITATION
-        })
+        coordinator(hourly).catchUp(coordinate, 12, "UTC", evaluatedAt)
         assertEquals(0, requests)
+        val source = coordinator(point)
         repeat(2) { source.catchUp(coordinate, 12, "UTC", evaluatedAt) }
+        recorder.start()
+        val samples = source.prepareSamples(coordinate, 12, "UTC", evaluatedAt)
+        val report = recorder.finish(ForecastRefreshResult.Updated, evaluatedAt)
         assertEquals(1, requests)
-        val samples = source.prepareStoredSamples(coordinate, 12, evaluatedAt)
+        assertEquals(1, report.officialRainOverlaps)
         assertEquals(wis, samples.single { it.parameter == VerificationParameter.TEMPERATURE }.station)
-        assertEquals(station, samples.single { it.parameter == VerificationParameter.PRECIPITATION }.station)
-        val short = point.copy(precipitationInterval = com.sl.meteoone.core.model.ForecastInterval(end.minusSeconds(3600), end))
-        assertTrue(coordinator(short).prepareStoredSamples(coordinate, 12, evaluatedAt).none {
-            it.parameter == VerificationParameter.PRECIPITATION
-        })
+        assertTrue(samples.none { it.parameter == VerificationParameter.PRECIPITATION })
+        val other = station.copy(stationId = "RSM00026064", latitude = 60.0)
+        stored.archive(wis, listOf(surface(wis, evaluatedAt.minus(Duration.ofDays(2)))), emptyList())
+        stored.archive(other, listOf(surface(other, end)), emptyList())
+        val fallback = source.prepareStoredSamples(coordinate, 12, evaluatedAt)
+        assertEquals(other, fallback.single { it.parameter == VerificationParameter.TEMPERATURE }.station)
     }
 
     private fun sourceForecast(
