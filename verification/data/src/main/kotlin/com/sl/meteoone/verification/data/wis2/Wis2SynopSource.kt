@@ -208,7 +208,7 @@ private class ListingHandler(private val prefix: String) : DefaultHandler() {
     override fun characters(ch: CharArray, start: Int, length: Int) {
         if (capture != null) {
             require(value.length + length <= 512)
-            value.append(ch, start, length)
+            value.appendRange(ch, start, start + length)
         }
     }
 

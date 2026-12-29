@@ -34,6 +34,8 @@ interface ForecastDiagnosticProbe {
 
 object NoOpForecastDiagnosticProbe : ForecastDiagnosticProbe
 
+// Android adapters emit these diagnostic codes outside the JVM inspection scope.
+@Suppress("unused")
 enum class M4DiagnosticStage {
     HISTORY_READ,
     RUN_PLANNING,
@@ -47,6 +49,7 @@ enum class M4DiagnosticStage {
     SAMPLE_MATCHING,
 }
 
+@Suppress("unused")
 enum class M4DiagnosticFailureKind {
     INVALID_ARGUMENT,
     INVALID_STATE,
@@ -57,6 +60,7 @@ enum class M4DiagnosticFailureKind {
     UNEXPECTED,
 }
 
+@Suppress("unused")
 enum class ForecastDiagnosticTiming {
     M4_PREPARATION,
     FORECAST_ACQUISITION,
@@ -76,13 +80,13 @@ enum class ForecastDiagnosticFallbackReason {
     EVALUATION_ERROR,
 }
 
+@Suppress("unused")
 enum class ForecastDiagnosticStage {
     REQUEST_PLAN,
     FORECAST_DOWNLOAD,
     ECMWF_INDEX_DOWNLOAD,
     ECMWF_INDEX_SELECTION,
     ECMWF_RANGE_DOWNLOAD,
-    DWD_DECOMPRESSION,
     DWD_GEOMETRY,
     GRIB_DECODE,
     FORECAST_MAPPING,
@@ -100,6 +104,7 @@ enum class ForecastDiagnosticStage {
     WIS2_ACQUISITION,
 }
 
+@Suppress("unused")
 enum class ForecastDiagnosticFailureReason {
     IO,
     IO_DNS,
@@ -120,8 +125,10 @@ enum class ForecastDiagnosticFailureReason {
     RECENTLY_MISSING,
 }
 
+@Suppress("unused")
 enum class ForecastObservationEndpoint { NCEI, NODD }
 
+@Suppress("unused")
 enum class ForecastObservationSource { GHCNH, WIS2 }
 
 data class ForecastDiagnosticFailure(
